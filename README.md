@@ -2,7 +2,7 @@
 
 Control your TV volume from a DualSense on a jailbroken PS5, with no phone, PC, or Home Assistant needed while you play.
 
-`volbridge.elf` runs in the background on the PS5, watches a controller gesture in the system UI, and sends volume/mute commands to a **WiiM Amp Pro** over your local network. In an eARC/CEC setup the WiiM is the device that actually attenuates the audio, and the TV's native volume overlay follows the WiiM's reported state. A small settings page on the PS5 lets you change the WiiM IP and volume step from a phone or PC without editing files.
+`volbridge.elf` runs in the background on the PS5, watches a controller gesture in the system UI, and sends volume/mute commands to a **WiiM Amp Pro** over your local network. In an eARC/CEC setup the WiiM is the device that actually attenuates the audio, and the TV's native volume overlay follows the WiiM's reported state. A small settings page on the PS5 lets you change the WiiM IP, volume step and **controller controls** from a phone or PC without editing files or rebooting.
 
 Tested on a PS5 on system software **13.60** with a **WiiM Amp Pro** on firmware `Linkplay.5.2.834734`, connected to a Hisense TV over eARC/CEC.
 
@@ -10,19 +10,27 @@ Tested on a PS5 on system software **13.60** with a **WiiM Amp Pro** on firmware
 
 ## Controls
 
-| Gesture | Action |
+The controls are configurable on the settings page. Out of the box they are:
+
+| Gesture (default) | Action |
 | --- | --- |
 | Hold **R3** (right-stick click), push right stick **up** | Volume up by `volume_step` (default 1) |
 | Hold **R3**, push right stick **down** | Volume down by `volume_step` |
 | Keep the stick tilted while holding R3 | Repeat after ~0.4 s, then every ~0.15 s |
 | **Double-tap R3** quickly with the stick centred | Toggle mute |
 
+Available settings:
+
+- **Volume modifier:** `R3`, `L3`, `L1`, `R1`, `L1 + R1`, or `Touchpad click`.
+- **Volume axis:** `Right stick up/down`, `Left stick up/down`, or `D-pad up/down`.
+- **Mute:** always **double-tap the chosen modifier** with the selected axis centred (for `L1 + R1`, press and release both twice).
+
 Notes:
 
-- The stick must be near centre when R3 is pressed. Clicking R3 while you are already aiming does not change the volume; recentre the stick, then push up or down.
-- A single R3 tap does nothing, so the gesture does not fire accidentally in games that use R3.
+- The axis must be near centre when the modifier is pressed. Clicking the modifier while already aiming does not change the volume; recentre the axis, then push up or down.
+- A single modifier tap does nothing, so the gesture does not fire accidentally in games that use that button. A tilted tap is a volume gesture, not a mute tap.
 - Volume up/down also unmutes, matching typical TV remote behaviour.
-- The gestures are read-only. **The game still receives R3 and the right-stick movement.**
+- The gestures are read-only. **The game still receives the modifier and axis input**, so pick a combination that doesn't clash with the games you play (for example, R3 can mean melee or lock-on in some games).
 
 ## Settings page
 
@@ -35,21 +43,26 @@ http://<PS5-IP>:8085/
 The page shows:
 
 - whether the WiiM is reachable, its current volume (0–100) and mute state, and how recently it synced;
-- **WiiM IP address** and **volume step (1–20)** settings;
+- **WiiM IP address**, **volume step (1–20)** and **controller controls** (volume modifier and volume axis);
 - a quick reminder of the controller gestures.
 
-Saving validates the IPv4 address and step, atomically writes `/data/ps5vol/config.ini`, and asks the network worker to apply the new settings immediately (no reboot or payload restart). A changed IP reconnects to the new WiiM automatically. If the WiiM is not reachable at the new address, the status card shows "Not reachable yet" while the worker keeps retrying.
+Saving validates the values, atomically writes `/data/ps5vol/config.ini`, and applies them live (no reboot or payload restart):
 
-The page is served from the PS5 itself, has no external resources, and works offline on your LAN. There is **no login or authentication**; anyone who can reach the PS5 on port 8085 can change these two settings. Keep the PS5 on a trusted network and do not expose port 8085 to the internet.
+- the WiiM worker picks up a new IP or step within a fraction of a second; a changed IP reconnects automatically;
+- the ShellUI watcher re-reads the control settings about once a second and switches gestures immediately without reloading the hook.
+
+If the WiiM is not reachable at a new address, the status card shows "Not reachable yet" while the worker keeps retrying.
+
+The page is served from the PS5 itself, has no external resources, and works offline on your LAN. There is **no login or authentication**; anyone who can reach the PS5 on port 8085 can change these settings. Keep the PS5 on a trusted network and do not expose port 8085 to the internet.
 
 ## How it works
 
 ```text
 DualSense
-   │  R3 + right-stick Y, double-tap R3
+   │  modifier + volume axis, double-tap modifier
    ▼
 SceShellUI watcher (vol_shellui.elf, injected by the host)
-   │  UDP 127.0.0.1:39032  ('U' = positive Y / stick down, 'D' = negative Y / stick up, 'M' = mute)
+   │  UDP 127.0.0.1:39032  ('U' = positive axis Y / down, 'D' = negative axis Y / up, 'M' = mute)
    ▼
 volbridge.elf host  ──HTTPS──►  WiiM Amp Pro (https://<wiim_ip>/httpapi.asp?command=...)
    │                                  │
@@ -57,7 +70,7 @@ volbridge.elf host  ──HTTPS──►  WiiM Amp Pro (https://<wiim_ip>/httpap
    └── keeps the watcher attached across ShellUI restarts and rest mode
 ```
 
-- **Watcher:** hooks `GamePad.GetData` inside `SceShellUI` (the same read-only shortcut technique used by shell overlays), tracks the R3/stick gesture, and sends one-byte UDP events to the host. It draws nothing and does not consume or alter game input.
+- **Watcher:** hooks `GamePad.GetData` inside `SceShellUI` (the same read-only shortcut technique used by shell overlays), reads `control_modifier` / `control_axis` from the config about once a second, tracks the configured gesture, and sends one-byte UDP events to the host. It draws nothing and does not consume or alter game input.
 - **Host:** reads `/data/ps5vol/config.ini`, listens for watcher events on loopback, syncs the WiiM's current volume/mute state every second, and sends `setPlayerCmd:vol:<n>` / `setPlayerCmd:mute:<n>`. It uses `libSceHttp` with an accept-all SSL callback because the WiiM's local certificate is self-signed.
 - **Settings server:** a small HTTP server inside the same host process listens on TCP 8085, serves the embedded settings page, returns a live status snapshot from the worker, and writes config changes atomically before requesting a live reload.
 - **No custom HUD:** the bridge does not draw on screen. In the tested eARC/CEC setup the TV shows its own volume bar when the WiiM changes volume. If your TV does not mirror WiiM volume changes, volume still works but there is no overlay.
@@ -117,12 +130,20 @@ wiim_ip=192.168.1.50
 
 # WiiM volume points per volume step (1-20).
 volume_step=1
+
+# Volume gesture: modifier button and vertical axis.
+# control_modifier: r3 | l3 | l1 | r1 | l1_r1 | touchpad
+# control_axis:     right_y | left_y | dpad
+control_modifier=r3
+control_axis=right_y
 ```
 
 - **`wiim_ip`** (required) — IPv4 address of the WiiM. There is no built-in default. If it is missing or invalid, the host logs an error and re-reads the file every two seconds until a valid address appears.
 - **`volume_step`** (optional, default `1`) — integer from 1 to 20. `step` is accepted as an alias.
-- Changes saved through the settings page are written atomically and applied by the network worker immediately (a changed IP reconnects to the new address).
-- If you edit `config.ini` manually while the payload is already running with a valid config, restart the payload (or reboot) to apply the change. The settings page avoids that.
+- **`control_modifier`** (optional, default `r3`) — button (or button pair, `l1_r1`) held while moving the volume axis. Double-tapping this modifier with the axis centred toggles mute. `l1+r1`/`l1r1` and `touch_pad` aliases are also accepted.
+- **`control_axis`** (optional, default `right_y`) — vertical control read while the modifier is held: right stick, left stick, or D-pad up/down. `right`, `left` and `d-pad` aliases are accepted.
+- Changes saved through the settings page are written atomically and applied immediately: the host worker reloads WiiM IP/step, and the ShellUI watcher reloads controls within about a second.
+- If you edit `config.ini` manually while the payload is already running with a valid config, the host needs a restart (or reboot) to apply IP/step changes; control changes are picked up by the watcher automatically. The settings page avoids all of that.
 - If the WiiM's LAN address changes, update `wiim_ip` on the settings page — no restart is required. A DHCP reservation for the WiiM is still recommended.
 
 ## Building
@@ -209,7 +230,8 @@ ps5vol-ui: watcher online pid=... port=39032
 | Settings page does not open | Check the PS5 is online; use `http://<PS5-IP>:8085/` (HTTP, port 8085). Look for `ps5vol-web: settings page` or bind warnings in `volbridge.log`; make sure port 8085 is not blocked or used by another service. |
 | Saved settings show "Not reachable yet" | The IP is valid but the PS5 cannot reach the WiiM there. Check the address, VLAN/firewall isolation, and WiiM power. |
 | Log shows events, but volume does not change | Check `ps5vol-net` warnings for HTTP/SSL errors; confirm the WiiM API is reachable over HTTPS from the LAN. |
-| Mute does not trigger | Double-tap R3 quickly with the stick centred. A tilted tap is treated as a volume gesture and does not count; a triple tap does not mute. |
+| Mute does not trigger | Double-tap the chosen modifier quickly with the axis centred. A tilted tap is treated as a volume gesture and does not count; a triple tap does not mute. |
+| New controls don't take effect | Wait about a second and check `shellui.log` for `controls modifier=... axis=...`. The watcher re-reads the config every second and resets any in-progress gesture when controls change. If nothing was logged, confirm the settings page saved successfully (or that `control_modifier` / `control_axis` are valid). |
 | Volume changes but no TV overlay | The TV only shows its overlay if it mirrors WiiM volume changes over CEC/eARC. The PS5 does not draw an overlay. |
 | Game reacts to the gesture | R3 and stick input still reach the game. Avoid games that bind R3 heavily, or try a different control design. |
 | Watcher won't update | Reboot the PS5 to clear the old `SceShellUI` hook. |

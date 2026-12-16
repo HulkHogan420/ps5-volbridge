@@ -2,16 +2,17 @@
  *
  * Pure input logic (no PS5/Mono dependencies) so it can be host-tested.
  * Watches the read-only GamePad state the system UI already polls:
- *   hold R3 (right-stick click), push right stick up/down -> 'U' / 'D'
- *     (one step per push; auto-repeat while held; stick must be centred when
- *      R3 is pressed so clicking R3 while aiming does not change volume)
- *   double-tap R3 without tilting the stick -> 'M' (mute toggle)
+ *   hold a modifier (default R3), push the selected axis up/down -> 'U' / 'D'
+ *     (one step per push; auto-repeat while held; the axis must be centred
+ *      when the modifier is pressed so clicking it while already aiming does
+ *      not change volume)
+ *   double-tap the modifier without moving the axis -> 'M' (mute toggle)
  * The inputs still reach the game; this watcher does not consume them.
  *
  * Protocol note: the tokens 'U' / 'D' mean positive / negative
- * GamePadData.AnalogRightY. Verified on the console: positive Y is stick-DOWN,
- * so the host worker maps 'D' (negative Y, stick up) to volume-up and 'U'
- * (positive Y, stick down) to volume-down.
+ * GamePadData.AnalogRightY (or the selected axis). Verified on the console:
+ * positive Y is stick-DOWN, so the host worker maps 'D' (negative Y, up) to
+ * volume-up and 'U' (positive Y, down) to volume-down.
  */
 #pragma once
 
@@ -19,7 +20,13 @@
 
 namespace ps5vol {
 
+inline constexpr uint32_t kUp = 2U;
+inline constexpr uint32_t kDown = 8U;
+inline constexpr uint32_t kL1 = 1024U;
+inline constexpr uint32_t kR1 = 2048U;
+inline constexpr uint32_t kL3 = 16384U;
 inline constexpr uint32_t kR3 = 32768U;
+inline constexpr uint32_t kTouchPad = 262144U;
 inline constexpr uint32_t kIntercepted = 0x80000000U;
 
 inline constexpr float kTiltOn = 0.65f;
@@ -29,14 +36,61 @@ inline constexpr int64_t kRepeatEveryMs = 150;
 inline constexpr int64_t kTapMaxMs = 300;
 inline constexpr int64_t kDoubleTapMs = 350;
 
+enum class Modifier : uint8_t { R3, L3, L1, R1, L1R1, Touchpad };
+enum class Axis : uint8_t { RightY, LeftY, Dpad };
+
+struct Controls {
+  Modifier modifier = Modifier::R3;
+  Axis axis = Axis::RightY;
+};
+
+inline uint32_t modifier_mask(Modifier m) {
+  switch (m) {
+  case Modifier::R3:
+    return kR3;
+  case Modifier::L3:
+    return kL3;
+  case Modifier::L1:
+    return kL1;
+  case Modifier::R1:
+    return kR1;
+  case Modifier::L1R1:
+    return kL1 | kR1;
+  case Modifier::Touchpad:
+    return kTouchPad;
+  }
+  return kR3;
+}
+
+/* Selected volume axis in "positive = down, negative = up" convention. */
+inline float axis_y(const Controls &c, uint32_t buttons, float right_y,
+                    float left_y) {
+  switch (c.axis) {
+  case Axis::LeftY:
+    return left_y;
+  case Axis::Dpad: {
+    const bool up = (buttons & kUp) != 0;
+    const bool down = (buttons & kDown) != 0;
+    if (down && !up)
+      return 1.0f;
+    if (up && !down)
+      return -1.0f;
+    return 0.0f;
+  }
+  case Axis::RightY:
+  default:
+    return right_y;
+  }
+}
+
 struct PadState {
-  bool r3_prev = false;
-  bool r3_armed = false;   // stick was centred when R3 went down
-  bool r3_tilted = false;  // a volume event fired during this R3 hold
-  int8_t dir_latch = 0;    // 0 none, +1 up, -1 down
-  int64_t r3_down_ms = 0;
+  bool mod_prev = false;
+  bool mod_armed = false;   /* axis was centred when the modifier went down */
+  bool mod_tilted = false;  /* a volume event fired during this hold */
+  int8_t dir_latch = 0;     /* 0 none, +1 positive Y (down), -1 negative (up) */
+  int64_t mod_down_ms = 0;
   int64_t next_repeat_ms = 0;
-  int clicks = 0;          // quick R3 taps without tilt
+  int clicks = 0;           /* quick modifier taps without tilt */
   int64_t last_release_ms = 0;
 };
 
@@ -46,12 +100,13 @@ inline bool near_centre(float y) {
 
 /* Feed one GamePad.GetData result. Returns the number of events written to
  * out (at most 1 currently). Events are 'U', 'D' or 'M'. */
-inline int pad_update(PadState &s, uint32_t buttons, float right_y,
-                      int64_t now_ms, char out[4]) {
+inline int pad_update(PadState &s, uint32_t buttons, const Controls &controls,
+                      float right_y, float left_y, int64_t now_ms,
+                      char out[4]) {
   if (buttons & kIntercepted) {
-    s.r3_prev = false;
-    s.r3_armed = false;
-    s.r3_tilted = false;
+    s.mod_prev = false;
+    s.mod_armed = false;
+    s.mod_tilted = false;
     s.dir_latch = 0;
     s.next_repeat_ms = 0;
     s.clicks = 0;
@@ -62,21 +117,23 @@ inline int pad_update(PadState &s, uint32_t buttons, float right_y,
   if (s.clicks > 0 && now_ms - s.last_release_ms > kDoubleTapMs)
     s.clicks = 0;
 
-  const bool r3 = (buttons & kR3) != 0;
+  const uint32_t mask = modifier_mask(controls.modifier);
+  const bool mod_down = (buttons & mask) == mask;
+  const float y = axis_y(controls, buttons, right_y, left_y);
   int n = 0;
 
-  if (r3 && !s.r3_prev) {
-    /* Press edge. Only arm if the stick is centred so that clicking R3
-     * during normal aiming does not change the volume. */
-    s.r3_down_ms = now_ms;
-    s.r3_tilted = false;
-    s.r3_armed = near_centre(right_y);
+  if (mod_down && !s.mod_prev) {
+    /* Press edge. Only arm if the axis is centred so that clicking the
+     * modifier during normal aiming/play does not change the volume. */
+    s.mod_down_ms = now_ms;
+    s.mod_tilted = false;
+    s.mod_armed = near_centre(y);
     s.dir_latch = 0;
     s.next_repeat_ms = 0;
-  } else if (!r3 && s.r3_prev) {
+  } else if (!mod_down && s.mod_prev) {
     /* Release edge: a quick, untilted tap counts towards a double-tap. */
-    const int64_t held_ms = now_ms - s.r3_down_ms;
-    if (!s.r3_tilted && held_ms <= kTapMaxMs) {
+    const int64_t held_ms = now_ms - s.mod_down_ms;
+    if (!s.mod_tilted && held_ms <= kTapMaxMs) {
       if (s.clicks == 1 && now_ms - s.last_release_ms <= kDoubleTapMs) {
         out[n++] = 'M';
         s.clicks = 0;
@@ -87,22 +144,22 @@ inline int pad_update(PadState &s, uint32_t buttons, float right_y,
     } else {
       s.clicks = 0;
     }
-    s.r3_armed = false;
+    s.mod_armed = false;
     s.dir_latch = 0;
     s.next_repeat_ms = 0;
-  } else if (r3) {
-    if (!s.r3_armed && near_centre(right_y))
-      s.r3_armed = true;
+  } else if (mod_down) {
+    if (!s.mod_armed && near_centre(y))
+      s.mod_armed = true;
 
-    if (s.r3_armed) {
+    if (s.mod_armed) {
       int8_t want = 0;
-      if (right_y >= kTiltOn)
+      if (y >= kTiltOn)
         want = 1;
-      else if (right_y <= -kTiltOn)
+      else if (y <= -kTiltOn)
         want = -1;
-      else if (s.dir_latch == 1 && right_y > kTiltOff)
+      else if (s.dir_latch == 1 && y > kTiltOff)
         want = 1;
-      else if (s.dir_latch == -1 && right_y < -kTiltOff)
+      else if (s.dir_latch == -1 && y < -kTiltOff)
         want = -1;
 
       if (want == 0) {
@@ -110,18 +167,18 @@ inline int pad_update(PadState &s, uint32_t buttons, float right_y,
         s.next_repeat_ms = 0;
       } else if (want != s.dir_latch) {
         s.dir_latch = want;
-        s.r3_tilted = true;
+        s.mod_tilted = true;
         out[n++] = want > 0 ? 'U' : 'D';
         s.next_repeat_ms = now_ms + kRepeatDelayMs;
       } else if (s.next_repeat_ms != 0 && now_ms >= s.next_repeat_ms) {
-        s.r3_tilted = true;
+        s.mod_tilted = true;
         out[n++] = want > 0 ? 'U' : 'D';
         s.next_repeat_ms = now_ms + kRepeatEveryMs;
       }
     }
   }
 
-  s.r3_prev = r3;
+  s.mod_prev = mod_down;
   return n;
 }
 

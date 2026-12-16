@@ -1,9 +1,11 @@
 /* PS5 volume bridge: read-only controller watcher in SceShellUI.
  *
- * Hooks the system UI's GamePad.GetData, watches hold-R3 + right-stick
- * up/down for volume and double-tap R3 for mute, and sends one-byte events
- * to the bridge payload over UDP loopback. Nothing is drawn and no game
- * input is consumed or changed.
+ * Hooks the system UI's GamePad.GetData, watches the configured modifier +
+ * volume axis for volume and double-tap modifier for mute, and sends
+ * one-byte events to the bridge payload over UDP loopback. Controls are read
+ * from /user/data/ps5vol/config.ini (the SceShellUI view of
+ * /data/ps5vol/config.ini) and refreshed about once a second. Nothing is
+ * drawn and no game input is consumed or changed.
  *
  * Based on the ShellUI bootstrap in OnionHEN / fps-monitor-panel
  * (Copyright (C) 2026 OnionHEN / LightningMods, GPL-3.0-or-later).
@@ -26,18 +28,22 @@ extern "C" {
 #include <ps5/kernel.h>
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 
 namespace {
 
 constexpr uint16_t kEventPort = 39032;
 constexpr const char *kReadyMarker = "ps5vol_ui2";
+constexpr const char *kConfigPath = "/user/data/ps5vol/config.ini";
+constexpr int64_t kConfigCheckEveryMs = 1000;
 constexpr unsigned kKeepAliveSleepSec = 0x100000;
 
 struct GamePadData {
@@ -89,14 +95,148 @@ void send_event(char event) {
 }
 
 ps5vol::PadState g_pads[4];
+ps5vol::Controls g_controls;
+bool g_controls_initialized = false;
+int64_t g_last_config_check_ms = 0;
+
+const char *modifier_name(ps5vol::Modifier m) {
+  switch (m) {
+  case ps5vol::Modifier::R3:
+    return "r3";
+  case ps5vol::Modifier::L3:
+    return "l3";
+  case ps5vol::Modifier::L1:
+    return "l1";
+  case ps5vol::Modifier::R1:
+    return "r1";
+  case ps5vol::Modifier::L1R1:
+    return "l1_r1";
+  case ps5vol::Modifier::Touchpad:
+    return "touchpad";
+  }
+  return "r3";
+}
+
+const char *axis_name(ps5vol::Axis a) {
+  switch (a) {
+  case ps5vol::Axis::LeftY:
+    return "left_y";
+  case ps5vol::Axis::Dpad:
+    return "dpad";
+  case ps5vol::Axis::RightY:
+  default:
+    return "right_y";
+  }
+}
+
+bool parse_modifier(const char *s, ps5vol::Modifier &out) {
+  if (std::strcmp(s, "r3") == 0)
+    out = ps5vol::Modifier::R3;
+  else if (std::strcmp(s, "l3") == 0)
+    out = ps5vol::Modifier::L3;
+  else if (std::strcmp(s, "l1") == 0)
+    out = ps5vol::Modifier::L1;
+  else if (std::strcmp(s, "r1") == 0)
+    out = ps5vol::Modifier::R1;
+  else if (std::strcmp(s, "l1_r1") == 0 || std::strcmp(s, "l1+r1") == 0 ||
+           std::strcmp(s, "l1r1") == 0)
+    out = ps5vol::Modifier::L1R1;
+  else if (std::strcmp(s, "touchpad") == 0 || std::strcmp(s, "touch_pad") == 0)
+    out = ps5vol::Modifier::Touchpad;
+  else
+    return false;
+  return true;
+}
+
+bool parse_axis(const char *s, ps5vol::Axis &out) {
+  if (std::strcmp(s, "right_y") == 0 || std::strcmp(s, "right") == 0)
+    out = ps5vol::Axis::RightY;
+  else if (std::strcmp(s, "left_y") == 0 || std::strcmp(s, "left") == 0)
+    out = ps5vol::Axis::LeftY;
+  else if (std::strcmp(s, "dpad") == 0 || std::strcmp(s, "d-pad") == 0)
+    out = ps5vol::Axis::Dpad;
+  else
+    return false;
+  return true;
+}
+
+char *trim_ws(char *s) {
+  while (*s == ' ' || *s == '\t')
+    ++s;
+  char *end = s + std::strlen(s);
+  while (end > s && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' ||
+                     end[-1] == '\n'))
+    *--end = 0;
+  return s;
+}
+
+/* Reads control_modifier / control_axis from config.ini. Missing or invalid
+ * values leave the defaults (R3 + right stick). */
+void load_controls(ps5vol::Controls &out) {
+  out = ps5vol::Controls {};
+  const int fd = open(kConfigPath, O_RDONLY);
+  if (fd < 0)
+    return;
+  char buf[2048];
+  const ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0)
+    return;
+  buf[n] = 0;
+
+  char *save = nullptr;
+  for (char *line = strtok_r(buf, "\n", &save); line;
+       line = strtok_r(nullptr, "\n", &save)) {
+    char *text = trim_ws(line);
+    if (*text == 0 || *text == '#' || *text == ';')
+      continue;
+    char *eq = std::strchr(text, '=');
+    if (!eq)
+      continue;
+    *eq = 0;
+    char *key = trim_ws(text);
+    char *value = trim_ws(eq + 1);
+    if (std::strcmp(key, "control_modifier") == 0) {
+      ps5vol::Modifier m;
+      if (parse_modifier(value, m))
+        out.modifier = m;
+    } else if (std::strcmp(key, "control_axis") == 0) {
+      ps5vol::Axis a;
+      if (parse_axis(value, a))
+        out.axis = a;
+    }
+  }
+}
+
+/* Re-reads config at most once per second while the hook is being polled.
+ * Invalid or missing entries silently fall back to defaults. */
+void refresh_controls(int64_t now_ms, bool force) {
+  if (!force && now_ms - g_last_config_check_ms < kConfigCheckEveryMs)
+    return;
+  g_last_config_check_ms = now_ms;
+
+  ps5vol::Controls next;
+  load_controls(next);
+  if (!g_controls_initialized || next.modifier != g_controls.modifier ||
+      next.axis != g_controls.axis) {
+    g_controls = next;
+    g_controls_initialized = true;
+    for (ps5vol::PadState &p : g_pads)
+      p = ps5vol::PadState {};
+    LOG_INFO("ps5vol-ui: controls modifier=%s axis=%s",
+             modifier_name(g_controls.modifier), axis_name(g_controls.axis));
+  }
+}
 
 GamePadData GetData_hook(int device_index) {
   const GamePadData d = g_get_data(device_index);
+  const int64_t now = monotonic_ms();
+  refresh_controls(now, false);
   if (device_index >= 0 && device_index < 4) {
     char events[4];
     const int n = ps5vol::pad_update(
-        g_pads[device_index], static_cast<uint32_t>(d.Buttons), d.AnalogRightY,
-        monotonic_ms(), events);
+        g_pads[device_index], static_cast<uint32_t>(d.Buttons), g_controls,
+        d.AnalogRightY, d.AnalogLeftY, now, events);
     for (int i = 0; i < n; ++i)
       send_event(events[i]);
   }
@@ -184,6 +324,8 @@ int main(int argc, char const *argv[]) {
     LOG_INFO("ps5vol-ui: module start pid=%d", (int)pid);
     if (auth.old_authid == 0)
       LOG_WARN("ps5vol-ui: authid elevation failed for pid=%d", (int)pid);
+
+    refresh_controls(monotonic_ms(), true);
 
     if (!resolve_symbols(pid))
       return -1;

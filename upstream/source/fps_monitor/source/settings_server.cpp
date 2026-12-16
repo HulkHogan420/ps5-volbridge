@@ -66,8 +66,8 @@ h2 { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
 .status.warn { border-left-color: var(--warn); }
 .status.off { border-left-color: var(--bad); }
 label { display: block; margin: 12px 0 6px; font-size: 14px; color: var(--muted); }
-input { width: 100%; padding: 12px 13px; border-radius: 10px; border: 1px solid var(--line); background: #0e131a; color: var(--text); font-size: 16px; outline: none; }
-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79,156,249,0.18); }
+input, select { width: 100%; padding: 12px 13px; border-radius: 10px; border: 1px solid var(--line); background: #0e131a; color: var(--text); font-size: 16px; outline: none; }
+input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79,156,249,0.18); }
 button { width: 100%; margin-top: 16px; padding: 12px 14px; border: 0; border-radius: 10px; background: var(--accent); color: #06101f; font-size: 16px; font-weight: 700; cursor: pointer; }
 button:disabled { opacity: 0.55; cursor: default; }
 .msg { min-height: 22px; margin-top: 10px; font-size: 14px; }
@@ -93,6 +93,22 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     <input id="wiim_ip" name="wiim_ip" type="text" inputmode="decimal" placeholder="192.168.1.50" required>
     <label for="volume_step">Volume step per press (1&ndash;20)</label>
     <input id="volume_step" name="volume_step" type="number" min="1" max="20" step="1" value="1" required>
+    <label for="control_modifier">Volume modifier</label>
+    <select id="control_modifier" name="control_modifier">
+      <option value="r3">R3 &mdash; press right stick</option>
+      <option value="l3">L3 &mdash; press left stick</option>
+      <option value="l1">L1</option>
+      <option value="r1">R1</option>
+      <option value="l1_r1">L1 + R1</option>
+      <option value="touchpad">Touchpad click</option>
+    </select>
+    <label for="control_axis">Volume axis</label>
+    <select id="control_axis" name="control_axis">
+      <option value="right_y">Right stick up / down</option>
+      <option value="left_y">Left stick up / down</option>
+      <option value="dpad">D-pad up / down</option>
+    </select>
+    <p class="fine">Hold the modifier and move the selected axis up or down. Double-tap the modifier with the axis centred to toggle mute.</p>
     <button id="save" type="submit">Save &amp; apply</button>
     <div id="msg" class="msg"></div>
   </form>
@@ -100,10 +116,10 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   <section class="card">
     <h2>Controls</h2>
     <ul>
-      <li>Hold <strong>R3</strong> and push the right stick <strong>up / down</strong> to change volume. Keep holding to repeat.</li>
-      <li><strong>Double-tap R3</strong> with the stick centred to toggle mute.</li>
+      <li>Hold the selected <strong>volume modifier</strong> and push the selected <strong>axis</strong> up or down to change volume. Keep holding to repeat.</li>
+      <li><strong>Double-tap the modifier</strong> with the axis centred to toggle mute.</li>
     </ul>
-    <p class="fine">The game still receives R3 and right-stick input; the gesture is not suppressed. The native TV volume overlay follows the WiiM when the TV is linked over eARC/CEC.</p>
+    <p class="fine">The game still receives the modifier and axis input; the gesture is not suppressed. The native TV volume overlay follows the WiiM when the TV is linked over eARC/CEC.</p>
   </section>
 
   <p class="foot">LAN-only settings page &middot; no login, keep this PS5 on a trusted network<br>PS5 Volume Bridge</p>
@@ -112,6 +128,8 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
 (function () {
   var ipEl = document.getElementById('wiim_ip');
   var stepEl = document.getElementById('volume_step');
+  var modEl = document.getElementById('control_modifier');
+  var axisEl = document.getElementById('control_axis');
   var statusEl = document.getElementById('status');
   var msgEl = document.getElementById('msg');
   var form = document.getElementById('form');
@@ -149,6 +167,8 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       if (forceFields || !dirty) {
         ipEl.value = j.wiim_ip || '';
         stepEl.value = j.volume_step || 1;
+        if (j.control_modifier) modEl.value = j.control_modifier;
+        if (j.control_axis) axisEl.value = j.control_axis;
       }
       renderStatus(j);
     }).catch(function (e) {
@@ -160,11 +180,15 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   function markDirty() { dirty = true; showMsg(''); }
   ipEl.addEventListener('input', markDirty);
   stepEl.addEventListener('input', markDirty);
+  modEl.addEventListener('change', markDirty);
+  axisEl.addEventListener('change', markDirty);
 
   form.addEventListener('submit', function (ev) {
     ev.preventDefault();
     var ip = ipEl.value.trim();
     var step = stepEl.value.trim();
+    var modifier = modEl.value;
+    var axis = axisEl.value;
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
       showMsg('Enter an IPv4 address like 192.168.1.50.', 'bad');
       return;
@@ -178,7 +202,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     fetch('/api/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ wiim_ip: ip, volume_step: step }).toString()
+      body: new URLSearchParams({ wiim_ip: ip, volume_step: step, control_modifier: modifier, control_axis: axis }).toString()
     }).then(function (r) {
       return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }).then(function (j) {
         if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
@@ -273,6 +297,81 @@ bool valid_wiim_ip(const std::string &text) {
   return true;
 }
 
+void trim_string(std::string &s) {
+  size_t start = 0;
+  while (start < s.size() && (s[start] == ' ' || s[start] == '\t' ||
+                              s[start] == '\r' || s[start] == '\n'))
+    ++start;
+  size_t end = s.size();
+  while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' ||
+                         s[end - 1] == '\r' || s[end - 1] == '\n'))
+    --end;
+  s = s.substr(start, end - start);
+}
+
+/* Returns the canonical value, or an empty string when invalid. */
+std::string normalize_modifier(const std::string &raw) {
+  std::string s = raw;
+  trim_string(s);
+  if (s == "r3" || s == "l3" || s == "l1" || s == "r1" || s == "l1_r1" ||
+      s == "touchpad")
+    return s;
+  if (s == "l1+r1" || s == "l1r1")
+    return "l1_r1";
+  if (s == "touch_pad")
+    return "touchpad";
+  return "";
+}
+
+std::string normalize_axis(const std::string &raw) {
+  std::string s = raw;
+  trim_string(s);
+  if (s == "right_y" || s == "left_y" || s == "dpad")
+    return s;
+  if (s == "right")
+    return "right_y";
+  if (s == "left")
+    return "left_y";
+  if (s == "d-pad")
+    return "dpad";
+  return "";
+}
+
+/* Reads the control settings from config.ini, falling back to the defaults. */
+void read_control_settings(std::string &modifier, std::string &axis) {
+  modifier = "r3";
+  axis = "right_y";
+  const int fd = open(kConfigPath, O_RDONLY);
+  if (fd < 0)
+    return;
+  char buf[2048];
+  const ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0)
+    return;
+  buf[n] = 0;
+  char *save = nullptr;
+  for (char *line = strtok_r(buf, "\n", &save); line;
+       line = strtok_r(nullptr, "\n", &save)) {
+    std::string text(line);
+    const size_t eq = text.find('=');
+    if (eq == std::string::npos)
+      continue;
+    std::string key = text.substr(0, eq);
+    std::string value = text.substr(eq + 1);
+    trim_string(key);
+    if (key == "control_modifier") {
+      const std::string m = normalize_modifier(value);
+      if (!m.empty())
+        modifier = m;
+    } else if (key == "control_axis") {
+      const std::string a = normalize_axis(value);
+      if (!a.empty())
+        axis = a;
+    }
+  }
+}
+
 std::string url_decode(const std::string &in) {
   std::string out;
   out.reserve(in.size());
@@ -324,18 +423,21 @@ bool form_get(const std::string &body, const char *key, std::string &out) {
   return false;
 }
 
-bool write_config(const std::string &ip, int step) {
+bool write_config(const std::string &ip, int step, const std::string &modifier,
+                  const std::string &axis) {
   (void)mkdir("/data/ps5vol", 0777);
   const char *tmp = "/data/ps5vol/config.ini.tmp";
   const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
   if (fd < 0)
     return false;
-  char out[256];
+  char out[512];
   const int n = snprintf(out, sizeof(out),
                          "# PS5 Volume Bridge configuration\n"
                          "wiim_ip=%s\n"
-                         "volume_step=%d\n",
-                         ip.c_str(), step);
+                         "volume_step=%d\n"
+                         "control_modifier=%s\n"
+                         "control_axis=%s\n",
+                         ip.c_str(), step, modifier.c_str(), axis.c_str());
   bool ok = n > 0 && (size_t)n < sizeof(out);
   if (ok) {
     size_t left = (size_t)n;
@@ -369,15 +471,18 @@ bool write_config(const std::string &ip, int step) {
 void respond_config(int fd) {
   NetBridgeState s {};
   net_bridge_get_state(&s);
+  std::string modifier, axis;
+  read_control_settings(modifier, axis);
   const bool configured = s.wiim_ip[0] != 0;
   const bool synced = configured && s.synced;
-  char json[512];
+  char json[768];
   snprintf(json, sizeof(json),
-           "{\"wiim_ip\":\"%s\",\"volume_step\":%d,\"synced\":%s,"
-           "\"volume\":%d,\"mute\":%s,\"age_ms\":%lld}",
+           "{\"wiim_ip\":\"%s\",\"volume_step\":%d,"
+           "\"control_modifier\":\"%s\",\"control_axis\":\"%s\","
+           "\"synced\":%s,\"volume\":%d,\"mute\":%s,\"age_ms\":%lld}",
            configured ? s.wiim_ip : "", s.volume_step > 0 ? s.volume_step : 1,
-           synced ? "true" : "false", synced ? s.volume : -1,
-           (synced && s.mute) ? "true" : "false",
+           modifier.c_str(), axis.c_str(), synced ? "true" : "false",
+           synced ? s.volume : -1, (synced && s.mute) ? "true" : "false",
            synced ? s.last_sync_age_ms : -1LL);
   respond_json(fd, 200, json);
 }
@@ -399,13 +504,37 @@ void handle_post_config(int fd, const std::string &body) {
     respond_error(fd, 400, "volume_step must be an integer from 1 to 20");
     return;
   }
-  if (!write_config(ip.c_str(), (int)step)) {
+
+  /* Control fields are optional for older clients: keep the current values
+   * when omitted. */
+  std::string current_modifier, current_axis;
+  read_control_settings(current_modifier, current_axis);
+  std::string modifier = current_modifier;
+  std::string axis = current_axis;
+  std::string modifier_in, axis_in;
+  if (form_get(body, "control_modifier", modifier_in)) {
+    modifier = normalize_modifier(modifier_in);
+    if (modifier.empty()) {
+      respond_error(fd, 400, "invalid control_modifier");
+      return;
+    }
+  }
+  if (form_get(body, "control_axis", axis_in)) {
+    axis = normalize_axis(axis_in);
+    if (axis.empty()) {
+      respond_error(fd, 400, "invalid control_axis");
+      return;
+    }
+  }
+
+  if (!write_config(ip, (int)step, modifier, axis)) {
     respond_error(fd, 500, "could not write config.ini");
     return;
   }
   net_bridge_request_reload();
-  LOG_INFO("ps5vol-web: config saved (wiim_ip=%s, volume_step=%ld)", ip.c_str(),
-           step);
+  LOG_INFO("ps5vol-web: config saved (wiim_ip=%s, volume_step=%ld, "
+           "modifier=%s, axis=%s)",
+           ip.c_str(), step, modifier.c_str(), axis.c_str());
   respond_json(fd, 200, "{\"ok\":true}");
 }
 
