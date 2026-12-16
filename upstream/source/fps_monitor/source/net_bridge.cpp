@@ -57,6 +57,8 @@ namespace {
 
 constexpr const char *kConfigPath = "/data/ps5vol/config.ini";
 constexpr uint16_t kEventPort = 39032;
+constexpr uint16_t kRawPort = 39033;
+constexpr uint32_t kRawSupportedMask = 0x0007ffffU; /* bits 0..18 */
 constexpr int kDefaultVolumeStep = 1;
 constexpr int64_t kSyncIdleMs = 1000;
 constexpr int64_t kSyncMaxAgeMs = 1500;
@@ -107,6 +109,32 @@ pthread_mutex_t g_snapshot_mu = PTHREAD_MUTEX_INITIALIZER;
 NetBridgeState g_snapshot {};
 int64_t g_snapshot_sync_ms = 0;
 std::atomic_bool g_reload_requested{false};
+
+/* Raw primary-controller button capture from the watcher (UDP 39033). */
+pthread_mutex_t g_raw_mu = PTHREAD_MUTEX_INITIALIZER;
+uint32_t g_raw_current = 0;
+uint32_t g_raw_chord_union = 0;
+uint32_t g_raw_last_chord = 0;
+bool g_raw_active = false;
+uint64_t g_raw_completed_seq = 0;
+int64_t g_raw_completed_ms = 0;
+
+void update_raw_buttons(uint32_t mask, int64_t now) {
+  mask &= kRawSupportedMask;
+  pthread_mutex_lock(&g_raw_mu);
+  if (mask != 0) {
+    g_raw_active = true;
+    g_raw_chord_union |= mask;
+  } else if (g_raw_active) {
+    g_raw_active = false;
+    g_raw_last_chord = g_raw_chord_union;
+    g_raw_chord_union = 0;
+    ++g_raw_completed_seq;
+    g_raw_completed_ms = now;
+  }
+  g_raw_current = mask;
+  pthread_mutex_unlock(&g_raw_mu);
+}
 
 void publish_state() {
   NetBridgeState next {};
@@ -444,13 +472,13 @@ void process_event(char event, int64_t now) {
   LOG_INFO("ps5vol-net: event %c vol %d->%d", event, old_vol, g_vol);
 }
 
-int open_udp() {
+int open_udp_on(uint16_t port) {
   int fd = socket(AF_INET, SOCK_DGRAM, 0);
   if (fd < 0)
     return -1;
   sockaddr_in addr {};
   addr.sin_family = AF_INET;
-  addr.sin_port = htons(kEventPort);
+  addr.sin_port = htons(port);
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
     close(fd);
@@ -476,7 +504,7 @@ void *net_worker(void *) {
 
   int udp = -1;
   while (udp < 0) {
-    udp = open_udp();
+    udp = open_udp_on(kEventPort);
     if (udp < 0) {
       LOG_WARN("ps5vol-net: cannot bind UDP %u errno=%d; retrying", kEventPort,
                errno);
@@ -484,6 +512,14 @@ void *net_worker(void *) {
     }
   }
   LOG_INFO("ps5vol-net: listening on UDP %u", kEventPort);
+
+  const int raw = open_udp_on(kRawPort);
+  if (raw < 0)
+    LOG_WARN("ps5vol-net: cannot bind raw-input UDP %u errno=%d; "
+             "press-to-bind capture is unavailable",
+             kRawPort, errno);
+  else
+    LOG_INFO("ps5vol-net: listening for raw buttons on UDP %u", kRawPort);
 
   (void)http_open(); /* failures are retried by the loop below */
 
@@ -506,18 +542,36 @@ void *net_worker(void *) {
       publish_state();
     }
 
-    struct pollfd pfd {};
-    pfd.fd = udp;
-    pfd.events = POLLIN;
-    const int pr = poll(&pfd, 1, 200);
+    struct pollfd pfds[2] {};
+    pfds[0].fd = udp;
+    pfds[0].events = POLLIN;
+    nfds_t nfds = 1;
+    if (raw >= 0) {
+      pfds[1].fd = raw;
+      pfds[1].events = POLLIN;
+      nfds = 2;
+    }
+    const int pr = poll(pfds, nfds, 200);
     int64_t now = monotonic_ms();
-    if (pr > 0 && (pfd.revents & POLLIN)) {
+    if (pr > 0 && (pfds[0].revents & POLLIN)) {
       char buf[16];
       const ssize_t n = recv(udp, buf, sizeof(buf), 0);
       if (n > 0) {
         for (ssize_t i = 0; i < n; ++i)
           process_event(buf[i], monotonic_ms());
         publish_state();
+      }
+    }
+    if (raw >= 0 && pr > 0 && (pfds[1].revents & POLLIN)) {
+      unsigned char packet[16];
+      const ssize_t n = recv(raw, packet, sizeof(packet), 0);
+      if (n >= 4) {
+        const uint32_t mask =
+            static_cast<uint32_t>(packet[0]) |
+            (static_cast<uint32_t>(packet[1]) << 8) |
+            (static_cast<uint32_t>(packet[2]) << 16) |
+            (static_cast<uint32_t>(packet[3]) << 24);
+        update_raw_buttons(mask, monotonic_ms());
       }
     }
 
@@ -569,4 +623,22 @@ void net_bridge_get_state(NetBridgeState *out) {
 
 void net_bridge_request_reload(void) {
   g_reload_requested.store(true);
+}
+
+void net_bridge_get_raw_input(RawInputState *out) {
+  if (!out)
+    return;
+  RawInputState state {};
+  int64_t completed_ms = 0;
+  pthread_mutex_lock(&g_raw_mu);
+  state.current_mask = g_raw_current;
+  state.chord_mask = g_raw_last_chord;
+  state.completed_seq = g_raw_completed_seq;
+  completed_ms = g_raw_completed_ms;
+  pthread_mutex_unlock(&g_raw_mu);
+  state.completed_age_ms =
+      (state.completed_seq > 0 && completed_ms > 0)
+          ? (long long)(monotonic_ms() - completed_ms)
+          : -1;
+  *out = state;
 }

@@ -41,6 +41,7 @@ extern "C" {
 namespace {
 
 constexpr uint16_t kEventPort = 39032;
+constexpr uint16_t kRawPort = 39033;
 constexpr const char *kReadyMarker = "ps5vol_ui2";
 constexpr const char *kConfigPath = "/user/data/ps5vol/config.ini";
 constexpr int64_t kConfigCheckEveryMs = 1000;
@@ -94,28 +95,58 @@ void send_event(char event) {
   }
 }
 
+int g_raw_fd = -2;
+sockaddr_in g_raw_addr {};
+
+/* Raw button snapshots for the settings page's press-to-bind capture. Only
+ * the primary controller (device index 0) is sent, and only when the
+ * supported-button mask changes. */
+void send_raw_buttons(uint32_t mask) {
+  if (g_raw_fd == -2) {
+    g_raw_fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (g_raw_fd >= 0) {
+      std::memset(&g_raw_addr, 0, sizeof(g_raw_addr));
+      g_raw_addr.sin_family = AF_INET;
+      g_raw_addr.sin_port = htons(kRawPort);
+      g_raw_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    } else {
+      LOG_ERROR("ps5vol-ui: raw UDP socket failed errno=%d", errno);
+    }
+  }
+  if (g_raw_fd >= 0) {
+    unsigned char packet[4] = {
+        static_cast<unsigned char>(mask & 0xff),
+        static_cast<unsigned char>((mask >> 8) & 0xff),
+        static_cast<unsigned char>((mask >> 16) & 0xff),
+        static_cast<unsigned char>((mask >> 24) & 0xff),
+    };
+    (void)sendto(g_raw_fd, packet, sizeof(packet), 0,
+                 reinterpret_cast<sockaddr *>(&g_raw_addr), sizeof(g_raw_addr));
+  }
+}
+
 ps5vol::PadState g_pads[4];
 ps5vol::Controls g_controls;
 bool g_controls_initialized = false;
 int64_t g_last_config_check_ms = 0;
 
-const char *modifier_name(ps5vol::Modifier m) {
-  switch (m) {
-  case ps5vol::Modifier::R3:
-    return "r3";
-  case ps5vol::Modifier::L3:
-    return "l3";
-  case ps5vol::Modifier::L1:
-    return "l1";
-  case ps5vol::Modifier::R1:
-    return "r1";
-  case ps5vol::Modifier::L1R1:
-    return "l1_r1";
-  case ps5vol::Modifier::Touchpad:
-    return "touchpad";
-  }
-  return "r3";
-}
+struct ModToken {
+  const char *id;
+  uint32_t bit;
+};
+
+/* Canonical order, shared with the settings server and web page. */
+constexpr ModToken kModifierTokens[] = {
+    {"l1", ps5vol::kL1},         {"r1", ps5vol::kR1},
+    {"l2", ps5vol::kL2},         {"r2", ps5vol::kR2},
+    {"l3", ps5vol::kL3},         {"r3", ps5vol::kR3},
+    {"touchpad", ps5vol::kTouchPad}, {"options", ps5vol::kOptions},
+    {"create", ps5vol::kCreate}, {"up", ps5vol::kUp},
+    {"down", ps5vol::kDown},     {"left", ps5vol::kLeft},
+    {"right", ps5vol::kRight},   {"triangle", ps5vol::kTriangle},
+    {"circle", ps5vol::kCircle}, {"cross", ps5vol::kCross},
+    {"square", ps5vol::kSquare},
+};
 
 const char *axis_name(ps5vol::Axis a) {
   switch (a) {
@@ -129,22 +160,43 @@ const char *axis_name(ps5vol::Axis a) {
   }
 }
 
-bool parse_modifier(const char *s, ps5vol::Modifier &out) {
-  if (std::strcmp(s, "r3") == 0)
-    out = ps5vol::Modifier::R3;
-  else if (std::strcmp(s, "l3") == 0)
-    out = ps5vol::Modifier::L3;
-  else if (std::strcmp(s, "l1") == 0)
-    out = ps5vol::Modifier::L1;
-  else if (std::strcmp(s, "r1") == 0)
-    out = ps5vol::Modifier::R1;
-  else if (std::strcmp(s, "l1_r1") == 0 || std::strcmp(s, "l1+r1") == 0 ||
-           std::strcmp(s, "l1r1") == 0)
-    out = ps5vol::Modifier::L1R1;
-  else if (std::strcmp(s, "touchpad") == 0 || std::strcmp(s, "touch_pad") == 0)
-    out = ps5vol::Modifier::Touchpad;
-  else
+char *trim_ws(char *s);
+
+/* Parses a '+' separated list of button ids (1-4 buttons). Legacy single
+ * values l1_r1 / l1r1 / touch_pad are accepted too. */
+bool parse_modifier_mask(const char *value_in, uint32_t &out) {
+  if (!value_in || !*value_in)
     return false;
+  char buf[160];
+  if (std::strcmp(value_in, "l1_r1") == 0 || std::strcmp(value_in, "l1r1") == 0)
+    snprintf(buf, sizeof(buf), "l1+r1");
+  else if (std::strcmp(value_in, "touch_pad") == 0)
+    snprintf(buf, sizeof(buf), "touchpad");
+  else
+    snprintf(buf, sizeof(buf), "%s", value_in);
+
+  uint32_t mask = 0;
+  int count = 0;
+  char *save = nullptr;
+  for (char *tok = strtok_r(buf, "+", &save); tok;
+       tok = strtok_r(nullptr, "+", &save)) {
+    char *name = trim_ws(tok);
+    if (*name == 0)
+      continue;
+    bool found = false;
+    for (const ModToken &t : kModifierTokens) {
+      if (std::strcmp(name, t.id) == 0) {
+        mask |= t.bit;
+        found = true;
+        break;
+      }
+    }
+    if (!found || ++count > 4)
+      return false;
+  }
+  if (mask == 0 || (mask & ~ps5vol::kSupportedMask) != 0)
+    return false;
+  out = mask;
   return true;
 }
 
@@ -197,9 +249,9 @@ void load_controls(ps5vol::Controls &out) {
     char *key = trim_ws(text);
     char *value = trim_ws(eq + 1);
     if (std::strcmp(key, "control_modifier") == 0) {
-      ps5vol::Modifier m;
-      if (parse_modifier(value, m))
-        out.modifier = m;
+      uint32_t mask = 0;
+      if (parse_modifier_mask(value, mask))
+        out.modifier_mask = mask;
     } else if (std::strcmp(key, "control_axis") == 0) {
       ps5vol::Axis a;
       if (parse_axis(value, a))
@@ -217,21 +269,33 @@ void refresh_controls(int64_t now_ms, bool force) {
 
   ps5vol::Controls next;
   load_controls(next);
-  if (!g_controls_initialized || next.modifier != g_controls.modifier ||
+  if (!g_controls_initialized ||
+      next.modifier_mask != g_controls.modifier_mask ||
       next.axis != g_controls.axis) {
     g_controls = next;
     g_controls_initialized = true;
     for (ps5vol::PadState &p : g_pads)
       p = ps5vol::PadState {};
-    LOG_INFO("ps5vol-ui: controls modifier=%s axis=%s",
-             modifier_name(g_controls.modifier), axis_name(g_controls.axis));
+    LOG_INFO("ps5vol-ui: controls modifier=0x%x axis=%s",
+             g_controls.modifier_mask, axis_name(g_controls.axis));
   }
 }
 
 GamePadData GetData_hook(int device_index) {
+  static uint32_t g_prev_raw_buttons = 0;
   const GamePadData d = g_get_data(device_index);
   const int64_t now = monotonic_ms();
   refresh_controls(now, false);
+
+  if (device_index == 0) {
+    const uint32_t raw =
+        static_cast<uint32_t>(d.Buttons) & ps5vol::kSupportedMask;
+    if (raw != g_prev_raw_buttons) {
+      g_prev_raw_buttons = raw;
+      send_raw_buttons(raw);
+    }
+  }
+
   if (device_index >= 0 && device_index < 4) {
     char events[4];
     const int n = ps5vol::pad_update(

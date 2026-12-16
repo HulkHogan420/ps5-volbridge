@@ -1,6 +1,8 @@
 /* WiiM bridge network worker for the PS5 volume bridge. */
 #pragma once
 
+#include <cstdint>
+
 /* Starts the UDP event listener and WiiM HTTPS worker thread. Returns 0 when
  * the thread was created. */
 int net_bridge_start(void);
@@ -20,3 +22,15 @@ void net_bridge_get_state(NetBridgeState *out);
 /* Ask the worker to re-read /data/ps5vol/config.ini and apply it without a
  * restart. Invalid files are rejected and the previous config is kept. */
 void net_bridge_request_reload(void);
+
+/* Latest raw primary-controller button snapshot for press-to-bind capture.
+ * completed_seq increments after each press/chord is fully released, and
+ * chord_mask then holds the union of buttons seen during that press. */
+struct RawInputState {
+  uint32_t current_mask;
+  uint32_t chord_mask;
+  uint64_t completed_seq;
+  long long completed_age_ms; /* -1 when no chord completed yet */
+};
+
+void net_bridge_get_raw_input(RawInputState *out);

@@ -70,6 +70,9 @@ input, select { width: 100%; padding: 12px 13px; border-radius: 10px; border: 1p
 input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(79,156,249,0.18); }
 button { width: 100%; margin-top: 16px; padding: 12px 14px; border: 0; border-radius: 10px; background: var(--accent); color: #06101f; font-size: 16px; font-weight: 700; cursor: pointer; }
 button:disabled { opacity: 0.55; cursor: default; }
+.bind-btn { margin-top: 0; padding: 12px 13px; border: 1px solid var(--line); background: #0e131a; color: var(--text); font-size: 16px; font-weight: 600; text-align: left; }
+.bind-btn:hover { border-color: #3b4a60; }
+.bind-btn.listening { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 3px rgba(79,156,249,0.18); }
 .msg { min-height: 22px; margin-top: 10px; font-size: 14px; }
 .msg.good { color: var(--ok); }
 .msg.bad { color: var(--bad); }
@@ -93,15 +96,10 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     <input id="wiim_ip" name="wiim_ip" type="text" inputmode="decimal" placeholder="192.168.1.50" required>
     <label for="volume_step">Volume step per press (1&ndash;20)</label>
     <input id="volume_step" name="volume_step" type="number" min="1" max="20" step="1" value="1" required>
-    <label for="control_modifier">Volume modifier</label>
-    <select id="control_modifier" name="control_modifier">
-      <option value="r3">R3 &mdash; press right stick</option>
-      <option value="l3">L3 &mdash; press left stick</option>
-      <option value="l1">L1</option>
-      <option value="r1">R1</option>
-      <option value="l1_r1">L1 + R1</option>
-      <option value="touchpad">Touchpad click</option>
-    </select>
+    <label for="modifier_btn">Volume modifier</label>
+    <input id="control_modifier" name="control_modifier" type="hidden" value="r3">
+    <button type="button" id="modifier_btn" class="bind-btn">R3</button>
+    <div id="learn_msg" class="fine">Click the button, then press any controller button or chord (up to 4) and release to bind it.</div>
     <label for="control_axis">Volume axis</label>
     <select id="control_axis" name="control_axis">
       <option value="right_y">Right stick up / down</option>
@@ -129,12 +127,79 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   var ipEl = document.getElementById('wiim_ip');
   var stepEl = document.getElementById('volume_step');
   var modEl = document.getElementById('control_modifier');
+  var modBtn = document.getElementById('modifier_btn');
+  var learnMsg = document.getElementById('learn_msg');
   var axisEl = document.getElementById('control_axis');
   var statusEl = document.getElementById('status');
   var msgEl = document.getElementById('msg');
   var form = document.getElementById('form');
   var saveBtn = document.getElementById('save');
   var dirty = false;
+  var listening = false;
+  var learnBaseline = -1;
+  var learnTimer = null;
+  var LEARN_HINT = 'Click the button, then press any controller button or chord (up to 4) and release to bind it.';
+
+  var BUTTONS = [
+    { bit: 0x400, id: 'l1', label: 'L1' },
+    { bit: 0x800, id: 'r1', label: 'R1' },
+    { bit: 0x1000, id: 'l2', label: 'L2' },
+    { bit: 0x2000, id: 'r2', label: 'R2' },
+    { bit: 0x4000, id: 'l3', label: 'L3' },
+    { bit: 0x8000, id: 'r3', label: 'R3' },
+    { bit: 0x40000, id: 'touchpad', label: 'Touchpad' },
+    { bit: 0x100, id: 'options', label: 'Options' },
+    { bit: 0x200, id: 'create', label: 'Create' },
+    { bit: 0x2, id: 'up', label: 'D-pad Up' },
+    { bit: 0x8, id: 'down', label: 'D-pad Down' },
+    { bit: 0x1, id: 'left', label: 'D-pad Left' },
+    { bit: 0x4, id: 'right', label: 'D-pad Right' },
+    { bit: 0x20, id: 'triangle', label: 'Triangle' },
+    { bit: 0x40, id: 'circle', label: 'Circle' },
+    { bit: 0x80, id: 'cross', label: 'Cross' },
+    { bit: 0x10, id: 'square', label: 'Square' }
+  ];
+
+  function maskParts(mask) {
+    var parts = [];
+    for (var i = 0; i < BUTTONS.length; i++) {
+      if (mask & BUTTONS[i].bit) parts.push(BUTTONS[i]);
+    }
+    return parts;
+  }
+
+  function maskToLabel(mask) {
+    var parts = maskParts(mask);
+    var out = [];
+    for (var i = 0; i < parts.length; i++) out.push(parts[i].label);
+    return out.join(' + ');
+  }
+
+  function maskToIds(mask) {
+    var parts = maskParts(mask);
+    var out = [];
+    for (var i = 0; i < parts.length; i++) out.push(parts[i].id);
+    return out.join('+');
+  }
+
+  function idsToLabel(ids) {
+    if (!ids) return 'R3';
+    var wanted = ids.split('+');
+    var out = [];
+    for (var i = 0; i < wanted.length; i++) {
+      var label = wanted[i];
+      for (var j = 0; j < BUTTONS.length; j++) {
+        if (BUTTONS[j].id === wanted[i]) { label = BUTTONS[j].label; break; }
+      }
+      out.push(label);
+    }
+    return out.join(' + ');
+  }
+
+  function setModifierValue(ids) {
+    modEl.value = ids || 'r3';
+    if (!listening) modBtn.textContent = idsToLabel(modEl.value);
+  }
 
   function showMsg(text, cls) {
     msgEl.textContent = text || '';
@@ -164,11 +229,11 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (j) {
-      if (forceFields || !dirty) {
+      if (!listening && (forceFields || !dirty)) {
         ipEl.value = j.wiim_ip || '';
         stepEl.value = j.volume_step || 1;
-        if (j.control_modifier) modEl.value = j.control_modifier;
-        if (j.control_axis) axisEl.value = j.control_axis;
+        setModifierValue(j.control_modifier || 'r3');
+        axisEl.value = j.control_axis || 'right_y';
       }
       renderStatus(j);
     }).catch(function (e) {
@@ -177,17 +242,73 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     });
   }
 
+  function stopLearning(text) {
+    if (learnTimer) { clearInterval(learnTimer); learnTimer = null; }
+    listening = false;
+    modBtn.classList.remove('listening');
+    modBtn.textContent = idsToLabel(modEl.value);
+    if (text) learnMsg.textContent = text;
+  }
+
+  function startLearning() {
+    if (listening) {
+      stopLearning('Binding cancelled. ' + LEARN_HINT);
+      return;
+    }
+    listening = true;
+    modBtn.classList.add('listening');
+    modBtn.textContent = 'Press a button or chord...';
+    learnMsg.textContent = 'Listening... press a button or chord (up to 4), then release to confirm. Click again to cancel.';
+    fetch('/api/learn', { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (base) {
+      if (!listening) return;
+      learnBaseline = base.completed_seq || 0;
+      learnTimer = setInterval(function () {
+        fetch('/api/learn', { cache: 'no-store' }).then(function (r) {
+          return r.json();
+        }).then(function (j) {
+          if (!listening) return;
+          if (j.current_mask) {
+            learnMsg.textContent = 'Holding: ' + maskToLabel(j.current_mask) + ' - release to confirm.';
+            return;
+          }
+          if (typeof j.completed_seq === 'number' && j.completed_seq > learnBaseline) {
+            var mask = j.chord_mask >>> 0;
+            var ids = maskToIds(mask);
+            if (!ids) {
+              stopLearning('No supported button detected. Click to try again.');
+              return;
+            }
+            if (ids.split('+').length > 4) {
+              stopLearning('Use 1 to 4 buttons. Click to try again.');
+              return;
+            }
+            modEl.value = ids;
+            dirty = true;
+            showMsg('');
+            stopLearning('Captured ' + maskToLabel(mask) + '. Click Save & apply to use it.');
+          }
+        }).catch(function () {});
+      }, 100);
+    }).catch(function (e) {
+      stopLearning('Could not start capture: ' + e.message);
+    });
+  }
+
   function markDirty() { dirty = true; showMsg(''); }
   ipEl.addEventListener('input', markDirty);
   stepEl.addEventListener('input', markDirty);
-  modEl.addEventListener('change', markDirty);
   axisEl.addEventListener('change', markDirty);
+  modBtn.addEventListener('click', startLearning);
 
   form.addEventListener('submit', function (ev) {
     ev.preventDefault();
+    if (listening) stopLearning(LEARN_HINT);
     var ip = ipEl.value.trim();
     var step = stepEl.value.trim();
-    var modifier = modEl.value;
+    var modifier = modEl.value || 'r3';
     var axis = axisEl.value;
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
       showMsg('Enter an IPv4 address like 192.168.1.50.', 'bad');
@@ -195,6 +316,10 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     }
     if (!/^\d+$/.test(step) || +step < 1 || +step > 20) {
       showMsg('Volume step must be a whole number from 1 to 20.', 'bad');
+      return;
+    }
+    if (!/^[a-z0-9]+(\+[a-z0-9]+){0,3}$/.test(modifier)) {
+      showMsg('The volume modifier is not valid. Click the button and bind it again.', 'bad');
       return;
     }
     saveBtn.disabled = true;
@@ -210,6 +335,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       });
     }).then(function () {
       dirty = false;
+      learnMsg.textContent = LEARN_HINT;
       showMsg('Saved. Applying new settings...', 'good');
       setTimeout(function () { load(true); }, 900);
     }).catch(function (e) {
@@ -309,18 +435,73 @@ void trim_string(std::string &s) {
   s = s.substr(start, end - start);
 }
 
-/* Returns the canonical value, or an empty string when invalid. */
-std::string normalize_modifier(const std::string &raw) {
+struct ModToken {
+  const char *id;
+  uint32_t bit;
+};
+
+/* Canonical order, shared with the watcher and web page. */
+constexpr ModToken kModifierTokens[] = {
+    {"l1", 1024U},        {"r1", 2048U},       {"l2", 4096U},
+    {"r2", 8192U},        {"l3", 16384U},      {"r3", 32768U},
+    {"touchpad", 262144U}, {"options", 256U},  {"create", 512U},
+    {"up", 2U},           {"down", 8U},        {"left", 1U},
+    {"right", 4U},        {"triangle", 32U},   {"circle", 64U},
+    {"cross", 128U},      {"square", 16U},
+};
+
+/* Parses 1-4 button ids separated by '+'. Legacy values l1_r1 / l1r1 /
+ * touch_pad are accepted. Returns the canonical string, or "" when invalid. */
+std::string canonical_modifier(const std::string &raw) {
   std::string s = raw;
   trim_string(s);
-  if (s == "r3" || s == "l3" || s == "l1" || s == "r1" || s == "l1_r1" ||
-      s == "touchpad")
-    return s;
-  if (s == "l1+r1" || s == "l1r1")
-    return "l1_r1";
-  if (s == "touch_pad")
-    return "touchpad";
-  return "";
+  if (s == "l1_r1" || s == "l1r1")
+    s = "l1+r1";
+  else if (s == "touch_pad")
+    s = "touchpad";
+  if (s.empty())
+    return "";
+
+  uint32_t mask = 0;
+  int count = 0;
+  size_t pos = 0;
+  while (pos <= s.size()) {
+    size_t plus = s.find('+', pos);
+    if (plus == std::string::npos)
+      plus = s.size();
+    std::string token = s.substr(pos, plus - pos);
+    trim_string(token);
+    if (!token.empty()) {
+      bool found = false;
+      for (const ModToken &t : kModifierTokens) {
+        if (token == t.id) {
+          if ((mask & t.bit) == 0) {
+            mask |= t.bit;
+            ++count;
+          }
+          found = true;
+          break;
+        }
+      }
+      if (!found || count > 4)
+        return "";
+    }
+    if (plus == s.size())
+      break;
+    pos = plus + 1;
+  }
+  if (mask == 0)
+    return "";
+
+  std::string out;
+  for (const ModToken &t : kModifierTokens) {
+    if (mask & t.bit) {
+      if (!out.empty())
+        out += "+";
+      out += t.id;
+    }
+  }
+  return out;
 }
 
 std::string normalize_axis(const std::string &raw) {
@@ -361,7 +542,7 @@ void read_control_settings(std::string &modifier, std::string &axis) {
     std::string value = text.substr(eq + 1);
     trim_string(key);
     if (key == "control_modifier") {
-      const std::string m = normalize_modifier(value);
+      const std::string m = canonical_modifier(value);
       if (!m.empty())
         modifier = m;
     } else if (key == "control_axis") {
@@ -487,6 +668,18 @@ void respond_config(int fd) {
   respond_json(fd, 200, json);
 }
 
+void respond_learn(int fd) {
+  RawInputState s {};
+  net_bridge_get_raw_input(&s);
+  char json[256];
+  snprintf(json, sizeof(json),
+           "{\"current_mask\":%u,\"chord_mask\":%u,"
+           "\"completed_seq\":%llu,\"completed_age_ms\":%lld}",
+           s.current_mask, s.chord_mask,
+           (unsigned long long)s.completed_seq, s.completed_age_ms);
+  respond_json(fd, 200, json);
+}
+
 void handle_post_config(int fd, const std::string &body) {
   std::string ip, step_text;
   if (!form_get(body, "wiim_ip", ip) || !form_get(body, "volume_step", step_text)) {
@@ -513,9 +706,9 @@ void handle_post_config(int fd, const std::string &body) {
   std::string axis = current_axis;
   std::string modifier_in, axis_in;
   if (form_get(body, "control_modifier", modifier_in)) {
-    modifier = normalize_modifier(modifier_in);
+    modifier = canonical_modifier(modifier_in);
     if (modifier.empty()) {
-      respond_error(fd, 400, "invalid control_modifier");
+      respond_error(fd, 400, "control_modifier must be 1-4 valid buttons separated by +");
       return;
     }
   }
@@ -650,6 +843,8 @@ void handle_connection(int fd) {
       respond(fd, 200, "text/html; charset=utf-8", kPage, sizeof(kPage) - 1);
     } else if (strcmp(target, "/api/config") == 0) {
       respond_config(fd);
+    } else if (strcmp(target, "/api/learn") == 0) {
+      respond_learn(fd);
     } else {
       respond_error(fd, 404, "not found");
     }

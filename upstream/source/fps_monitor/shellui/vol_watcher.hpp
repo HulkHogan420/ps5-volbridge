@@ -2,17 +2,17 @@
  *
  * Pure input logic (no PS5/Mono dependencies) so it can be host-tested.
  * Watches the read-only GamePad state the system UI already polls:
- *   hold a modifier (default R3), push the selected axis up/down -> 'U' / 'D'
- *     (one step per push; auto-repeat while held; the axis must be centred
- *      when the modifier is pressed so clicking it while already aiming does
- *      not change volume)
+ *   hold the configured modifier button/chord, push the selected axis
+ *   up/down -> 'U' / 'D' (one step per push; auto-repeat while held; the axis
+ *   must be centred when the modifier is pressed so pressing it while already
+ *   aiming does not change volume)
  *   double-tap the modifier without moving the axis -> 'M' (mute toggle)
  * The inputs still reach the game; this watcher does not consume them.
  *
- * Protocol note: the tokens 'U' / 'D' mean positive / negative
- * GamePadData.AnalogRightY (or the selected axis). Verified on the console:
- * positive Y is stick-DOWN, so the host worker maps 'D' (negative Y, up) to
- * volume-up and 'U' (positive Y, down) to volume-down.
+ * Protocol note: the tokens 'U' / 'D' mean positive / negative selected axis
+ * Y (or D-pad Down / Up). Verified on the console: positive stick Y is DOWN,
+ * so the host worker maps 'D' (negative Y, up) to volume-up and 'U'
+ * (positive Y, down) to volume-down.
  */
 #pragma once
 
@@ -20,14 +20,29 @@
 
 namespace ps5vol {
 
+/* GamePadButtons bits from Sce.PlayStation.Core.Input.GamePad.GetData. */
+inline constexpr uint32_t kLeft = 1U;
 inline constexpr uint32_t kUp = 2U;
+inline constexpr uint32_t kRight = 4U;
 inline constexpr uint32_t kDown = 8U;
+inline constexpr uint32_t kSquare = 16U;
+inline constexpr uint32_t kTriangle = 32U;
+inline constexpr uint32_t kCircle = 64U;
+inline constexpr uint32_t kCross = 128U;
+inline constexpr uint32_t kOptions = 256U;
+inline constexpr uint32_t kCreate = 512U;
 inline constexpr uint32_t kL1 = 1024U;
 inline constexpr uint32_t kR1 = 2048U;
+inline constexpr uint32_t kL2 = 4096U;
+inline constexpr uint32_t kR2 = 8192U;
 inline constexpr uint32_t kL3 = 16384U;
 inline constexpr uint32_t kR3 = 32768U;
 inline constexpr uint32_t kTouchPad = 262144U;
 inline constexpr uint32_t kIntercepted = 0x80000000U;
+
+inline constexpr uint32_t kSupportedMask =
+    kLeft | kUp | kRight | kDown | kSquare | kTriangle | kCircle | kCross |
+    kOptions | kCreate | kL1 | kR1 | kL2 | kR2 | kL3 | kR3 | kTouchPad;
 
 inline constexpr float kTiltOn = 0.65f;
 inline constexpr float kTiltOff = 0.35f;
@@ -36,31 +51,12 @@ inline constexpr int64_t kRepeatEveryMs = 150;
 inline constexpr int64_t kTapMaxMs = 300;
 inline constexpr int64_t kDoubleTapMs = 350;
 
-enum class Modifier : uint8_t { R3, L3, L1, R1, L1R1, Touchpad };
 enum class Axis : uint8_t { RightY, LeftY, Dpad };
 
 struct Controls {
-  Modifier modifier = Modifier::R3;
+  uint32_t modifier_mask = kR3;
   Axis axis = Axis::RightY;
 };
-
-inline uint32_t modifier_mask(Modifier m) {
-  switch (m) {
-  case Modifier::R3:
-    return kR3;
-  case Modifier::L3:
-    return kL3;
-  case Modifier::L1:
-    return kL1;
-  case Modifier::R1:
-    return kR1;
-  case Modifier::L1R1:
-    return kL1 | kR1;
-  case Modifier::Touchpad:
-    return kTouchPad;
-  }
-  return kR3;
-}
 
 /* Selected volume axis in "positive = down, negative = up" convention. */
 inline float axis_y(const Controls &c, uint32_t buttons, float right_y,
@@ -117,13 +113,14 @@ inline int pad_update(PadState &s, uint32_t buttons, const Controls &controls,
   if (s.clicks > 0 && now_ms - s.last_release_ms > kDoubleTapMs)
     s.clicks = 0;
 
-  const uint32_t mask = modifier_mask(controls.modifier);
+  const uint32_t mask =
+      controls.modifier_mask != 0 ? controls.modifier_mask : kR3;
   const bool mod_down = (buttons & mask) == mask;
   const float y = axis_y(controls, buttons, right_y, left_y);
   int n = 0;
 
   if (mod_down && !s.mod_prev) {
-    /* Press edge. Only arm if the axis is centred so that clicking the
+    /* Press edge. Only arm if the axis is centred so that pressing the
      * modifier during normal aiming/play does not change the volume. */
     s.mod_down_ms = now_ms;
     s.mod_tilted = false;

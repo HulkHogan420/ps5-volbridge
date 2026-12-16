@@ -21,16 +21,20 @@ The controls are configurable on the settings page. Out of the box they are:
 
 Available settings:
 
-- **Volume modifier:** `R3`, `L3`, `L1`, `R1`, `L1 + R1`, or `Touchpad click`.
+- **Volume modifier — press-to-bind:** click the modifier field on the settings page, then press any controller button or chord (1–4 buttons) and release. Examples: `R3`, `L3`, `L1 + R1`, `Options + R2`.
+  - Bindable buttons: `L1`, `R1`, `L2`, `R2`, `L3`, `R3`, `Touchpad`, `Options`, `Create`, D-pad up/down/left/right, `Triangle`, `Circle`, `Cross`, `Square`.
+  - Not bindable: **PS** and **Mute** — the system intercepts them before the watcher can read them.
+  - `Create` is readable, but pressing it may also trigger the PS5 capture menu.
+  - Stick directions are axes, not buttons, so tilt is selected with the axis dropdown rather than captured as a binding.
 - **Volume axis:** `Right stick up/down`, `Left stick up/down`, or `D-pad up/down`.
-- **Mute:** always **double-tap the chosen modifier** with the selected axis centred (for `L1 + R1`, press and release both twice).
+- **Mute:** always **double-tap the chosen modifier** with the selected axis centred (for a chord like `L1 + R1`, press and release all buttons twice).
 
 Notes:
 
-- The axis must be near centre when the modifier is pressed. Clicking the modifier while already aiming does not change the volume; recentre the axis, then push up or down.
+- The axis must be near centre when the modifier is pressed. Pressing the modifier while already aiming does not change the volume; recentre the axis, then push up or down.
 - A single modifier tap does nothing, so the gesture does not fire accidentally in games that use that button. A tilted tap is a volume gesture, not a mute tap.
 - Volume up/down also unmutes, matching typical TV remote behaviour.
-- The gestures are read-only. **The game still receives the modifier and axis input**, so pick a combination that doesn't clash with the games you play (for example, R3 can mean melee or lock-on in some games).
+- The gestures are read-only. **The game still receives the modifier and axis input**, so pick a combination that doesn't clash with the games you play (for example, R3 can mean melee or lock-on in some games, and plain unmodified buttons collide even more than chords).
 
 ## Settings page
 
@@ -43,8 +47,12 @@ http://<PS5-IP>:8085/
 The page shows:
 
 - whether the WiiM is reachable, its current volume (0–100) and mute state, and how recently it synced;
-- **WiiM IP address**, **volume step (1–20)** and **controller controls** (volume modifier and volume axis);
+- **WiiM IP address** and **volume step (1–20)**;
+- **Volume modifier** press-to-bind: click the field, press a button or chord on the DualSense, release to confirm; the page shows what is currently held and then the captured combination;
+- **Volume axis** dropdown;
 - a quick reminder of the controller gestures.
+
+For press-to-bind, the ShellUI watcher streams raw primary-controller button snapshots to the host over loopback, so the settings page can capture any readable button or chord without extra software. Capturing a binding does not apply it until you click **Save & apply**.
 
 Saving validates the values, atomically writes `/data/ps5vol/config.ini`, and applies them live (no reboot or payload restart):
 
@@ -131,16 +139,17 @@ wiim_ip=192.168.1.50
 # WiiM volume points per volume step (1-20).
 volume_step=1
 
-# Volume gesture: modifier button and vertical axis.
-# control_modifier: r3 | l3 | l1 | r1 | l1_r1 | touchpad
-# control_axis:     right_y | left_y | dpad
+# Volume gesture: modifier button/chord and vertical axis.
+# control_modifier: 1-4 button ids joined with '+', e.g. r3, l3, l1+r1, options+l2
+#   ids: l1 r1 l2 r2 l3 r3 touchpad options create up down left right triangle circle cross square
+# control_axis: right_y | left_y | dpad
 control_modifier=r3
 control_axis=right_y
 ```
 
 - **`wiim_ip`** (required) — IPv4 address of the WiiM. There is no built-in default. If it is missing or invalid, the host logs an error and re-reads the file every two seconds until a valid address appears.
 - **`volume_step`** (optional, default `1`) — integer from 1 to 20. `step` is accepted as an alias.
-- **`control_modifier`** (optional, default `r3`) — button (or button pair, `l1_r1`) held while moving the volume axis. Double-tapping this modifier with the axis centred toggles mute. `l1+r1`/`l1r1` and `touch_pad` aliases are also accepted.
+- **`control_modifier`** (optional, default `r3`) — 1–4 button ids joined with `+`, held while moving the volume axis. Double-tapping this modifier with the axis centred toggles mute. Legacy single-button aliases `l1_r1`, `l1r1` and `touch_pad` are accepted.
 - **`control_axis`** (optional, default `right_y`) — vertical control read while the modifier is held: right stick, left stick, or D-pad up/down. `right`, `left` and `d-pad` aliases are accepted.
 - Changes saved through the settings page are written atomically and applied immediately: the host worker reloads WiiM IP/step, and the ShellUI watcher reloads controls within about a second.
 - If you edit `config.ini` manually while the payload is already running with a valid config, the host needs a restart (or reboot) to apply IP/step changes; control changes are picked up by the watcher automatically. The settings page avoids all of that.
@@ -232,6 +241,7 @@ ps5vol-ui: watcher online pid=... port=39032
 | Log shows events, but volume does not change | Check `ps5vol-net` warnings for HTTP/SSL errors; confirm the WiiM API is reachable over HTTPS from the LAN. |
 | Mute does not trigger | Double-tap the chosen modifier quickly with the axis centred. A tilted tap is treated as a volume gesture and does not count; a triple tap does not mute. |
 | New controls don't take effect | Wait about a second and check `shellui.log` for `controls modifier=... axis=...`. The watcher re-reads the config every second and resets any in-progress gesture when controls change. If nothing was logged, confirm the settings page saved successfully (or that `control_modifier` / `control_axis` are valid). |
+| Press-to-bind doesn't see a button | Press and release a button/chord with 1–4 readable buttons. PS and Mute cannot be captured (system-intercepted). Create may open the capture menu. The capture uses the primary controller and needs the watcher online; check `volbridge.log` for `listening for raw buttons on UDP 39033` and `watcher online`. |
 | Volume changes but no TV overlay | The TV only shows its overlay if it mirrors WiiM volume changes over CEC/eARC. The PS5 does not draw an overlay. |
 | Game reacts to the gesture | R3 and stick input still reach the game. Avoid games that bind R3 heavily, or try a different control design. |
 | Watcher won't update | Reboot the PS5 to clear the old `SceShellUI` hook. |
