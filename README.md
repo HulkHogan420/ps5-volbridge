@@ -84,6 +84,7 @@ volbridge.elf host  ──HTTPS──►  WiiM Amp Pro (https://<wiim_ip>/httpap
 - **Host:** reads `/data/ps5vol/config.ini`, listens for watcher events on loopback, syncs the WiiM's current volume/mute state every second, and sends `setPlayerCmd:vol:<n>` / `setPlayerCmd:mute:<n>`. It uses `libSceHttp` with an accept-all SSL callback because the WiiM's local certificate is self-signed.
 - **Settings server:** a small HTTP server inside the same host process listens on TCP 8085, serves the embedded settings page, returns a live status snapshot from the worker, and writes config changes atomically before requesting a live reload.
 - **Media-tab shortcut:** the host registers a small app tile (`VOLB00001`, title "PS5 Volume Bridge") whose `deeplinkUri` opens `http://127.0.0.1:8085/` in the PS5 browser. It stages the tile files under `/data/ps5vol/tile/VOLB00001/`, bind-mounts them at `/system_ex/app/VOLB00001`, and registers the title through Sony's `libSceAppInstUtil` (the same approach used by ps5upload's web UI tile). The nullfs bind is re-established automatically on later boots.
+- **Ready toast:** the host poll loop sends one PS5 notification (`[PS5 Volume Bridge] Ready - volume controls are active.`) when both conditions are true: the watcher marker matches the live `SceShellUI` PID, and the WiiM worker reports a live synced connection. It does not wait for the tile registration, and it will not claim readiness if the WiiM is still unreachable.
 - **No custom HUD:** the bridge does not draw on screen. In the tested eARC/CEC setup the TV shows its own volume bar when the WiiM changes volume. If your TV does not mirror WiiM volume changes, volume still works but there is no overlay.
 
 ## Requirements
@@ -116,6 +117,7 @@ volbridge.elf host  ──HTTPS──►  WiiM Amp Pro (https://<wiim_ip>/httpap
 5. **Reboot the PS5.** After reaching the home screen, wait about **two minutes**. The host deliberately waits for `SceShellUI` to settle before attaching the watcher (this avoids injecting into a still-booting system UI).
 6. **Open the settings page** from a phone or PC on the same LAN at `http://<PS5-IP>:8085/` (if you did not create `config.ini` manually, set the WiiM IP here and save). You can also launch the **PS5 Volume Bridge** tile in the PS5 Media tab, which opens the same page in the PS5 browser.
    - The tile is registered by the host once the console has settled after boot (about two minutes), then automatically restored on later boots.
+7. **Wait for the ready toast.** Once the controller watcher is attached and the WiiM worker has connected, the PS5 shows a notification: **`[PS5 Volume Bridge] Ready - volume controls are active.`** It fires once per payload run. If the WiiM is unreachable or not configured yet, it waits until a connection succeeds (for example after saving the IP on the settings page).
 
 After the first successful run, files live under:
 
@@ -230,6 +232,7 @@ ps5vol: injecting watcher into SceShellUI pid=...
 ps5vol: watcher online pid=...
 ps5vol: home tile files staged and bound; calling AppInstallAll
 ps5vol: home tile VOLB00001 added via AppInstallAll rc=0
+ps5vol: ready notification sent (watcher online, WiiM synced)
 ```
 
 On later boots the tile line is instead `ps5vol: home tile re-mounted after reboot (no Sony call)`. The tile is only added on the first run after installing/upgrading to a build with the shortcut.
@@ -254,6 +257,7 @@ ps5vol-ui: watcher online pid=... port=39032
 | Press-to-bind doesn't see a button | Press and release a button/chord with 1–4 readable buttons. PS and Mute cannot be captured (system-intercepted). Create may open the capture menu. The capture uses the primary controller and needs the watcher online; check `volbridge.log` for `listening for raw buttons on UDP 39033` and `watcher online`. |
 | PS5 Volume Bridge tile doesn't appear in Media | Wait until the logs show the tile added or re-mounted (about two minutes after boot). Check for `ps5vol: home tile` warnings; if Sony's installer refused, the log shows the return code. If you deleted the tile on the PS5, the payload's marker may still say it is registered — delete `/data/ps5vol/tile/registered` and reboot to let it register the tile again. |
 | Tile opens a blank/refused browser page | Open `http://<PS5-IP>:8085/` from another device first to confirm the settings server is up; the tile uses `http://127.0.0.1:8085/` on the console. |
+| No "Ready" notification | It is sent once per payload run, only after both `watcher online` and a synced WiiM connection. Check `volbridge.log` for `ready notification sent`; if the WiiM is unreachable or not configured, fix that first. |
 | Volume changes but no TV overlay | The TV only shows its overlay if it mirrors WiiM volume changes over CEC/eARC. The PS5 does not draw an overlay. |
 | Game reacts to the gesture | R3 and stick input still reach the game. Avoid games that bind R3 heavily, or try a different control design. |
 | Watcher won't update | Reboot the PS5 to clear the old `SceShellUI` hook. |

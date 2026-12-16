@@ -12,6 +12,7 @@
 
 #include <onion/elfldr.h>
 #include <onion/log.h>
+#include <onion/notify.h>
 #include <onion/proc_query.h>
 #include <onion/ready.h>
 
@@ -20,6 +21,7 @@
 
 #include <cerrno>
 #include <csignal>
+#include <cstddef>
 #include <cstdint>
 #include <ctime>
 #include <pthread.h>
@@ -34,6 +36,8 @@ bool Inject_Toolbox(int pid, uint8_t *elf);
 extern uint8_t vol_shellui_elf_start[];
 
 int sceKernelGetProcessName(int pid, char *name);
+int sceKernelSendNotificationRequest(int32_t device, void *req, size_t size,
+                                     int32_t blocking);
 }
 
 uintptr_t kernel_base = 0;
@@ -228,6 +232,32 @@ void ensure_watcher(onion::ToolboxInject &injector) {
              (int)outcome.pid);
 }
 
+bool watcher_online() {
+  const pid_t shell_pid = onion_find_pid("SceShellUI");
+  pid_t watcher_pid = -1;
+  return shell_pid > 1 &&
+         onion_ready_read_pid(kShellUiMarker, &watcher_pid) &&
+         watcher_pid == shell_pid && onion_proc_is_alive(watcher_pid);
+}
+
+/* One toast per host run, only once both the controller watcher is attached
+ * and the WiiM worker has a live connection. This is what the user sees after
+ * the ~2 minute post-boot settle wait. */
+void maybe_notify_ready() {
+  static bool notified = false;
+  if (notified)
+    return;
+  NetBridgeState state {};
+  net_bridge_get_state(&state);
+  if (state.wiim_ip[0] == 0 || !state.synced)
+    return;
+  if (!watcher_online())
+    return;
+  onion_notify(0, "[PS5 Volume Bridge] Ready - volume controls are active.");
+  LOG_INFO("ps5vol: ready notification sent (watcher online, WiiM synced)");
+  notified = true;
+}
+
 } // namespace
 
 int main() {
@@ -240,6 +270,8 @@ int main() {
   const int mkdir_errno = mkdir(kLogDir, 0777) == 0 ? 0 : errno;
   onion_log_configure("PS5Vol", kLogPath);
   onion_log_configure_crash(kCrashLogPath);
+  onion_notify_set_send(
+      reinterpret_cast<onion_notify_send_fn>(sceKernelSendNotificationRequest));
   install_crash_handler();
   if (!args)
     LOG_ERROR("ps5vol: no payload args; kernel_base unknown");
@@ -264,6 +296,7 @@ int main() {
   onion::ToolboxInject injector(kShellUiMarker);
   while (true) {
     ensure_watcher(injector);
+    maybe_notify_ready();
     sleep(1);
   }
 }
