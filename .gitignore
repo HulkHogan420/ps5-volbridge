@@ -1,0 +1,7 @@
+out/
+build/
+build-*/
+*.log
+*.o
+*.a
+.DS_Store

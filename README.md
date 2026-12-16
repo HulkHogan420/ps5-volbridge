@@ -1,0 +1,213 @@
+# PS5 Volume Bridge
+
+Control your TV volume from a DualSense on a jailbroken PS5, with no phone, PC, or Home Assistant needed while you play.
+
+`volbridge.elf` runs in the background on the PS5, watches a controller gesture in the system UI, and sends volume/mute commands to a **WiiM Amp Pro** over your local network. In an eARC/CEC setup the WiiM is the device that actually attenuates the audio, and the TV's native volume overlay follows the WiiM's reported state.
+
+Tested on a PS5 on system software **13.60** with a **WiiM Amp Pro** on firmware `Linkplay.5.2.834734`, connected to a Hisense TV over eARC/CEC.
+
+> This is homebrew for a jailbroken console. It is not affiliated with Sony Interactive Entertainment or WiiM / Linkplay. Use at your own risk.
+
+## Controls
+
+| Gesture | Action |
+| --- | --- |
+| Hold **R3** (right-stick click), push right stick **up** | Volume up by `volume_step` (default 1) |
+| Hold **R3**, push right stick **down** | Volume down by `volume_step` |
+| Keep the stick tilted while holding R3 | Repeat after ~0.4 s, then every ~0.15 s |
+| **Double-tap R3** quickly with the stick centred | Toggle mute |
+
+Notes:
+
+- The stick must be near centre when R3 is pressed. Clicking R3 while you are already aiming does not change the volume; recentre the stick, then push up or down.
+- A single R3 tap does nothing, so the gesture does not fire accidentally in games that use R3.
+- Volume up/down also unmutes, matching typical TV remote behaviour.
+- The gestures are read-only. **The game still receives R3 and the right-stick movement.**
+
+## How it works
+
+```text
+DualSense
+   │  R3 + right-stick Y, double-tap R3
+   ▼
+SceShellUI watcher (vol_shellui.elf, injected by the host)
+   │  UDP 127.0.0.1:39032  ('U' = positive Y / stick down, 'D' = negative Y / stick up, 'M' = mute)
+   ▼
+volbridge.elf host  ──HTTPS──►  WiiM Amp Pro (https://<wiim_ip>/httpapi.asp?command=...)
+   │                                  │
+   │                                  └── eARC/CEC ──► TV shows its native volume overlay
+   └── keeps the watcher attached across ShellUI restarts and rest mode
+```
+
+- **Watcher:** hooks `GamePad.GetData` inside `SceShellUI` (the same read-only shortcut technique used by shell overlays), tracks the R3/stick gesture, and sends one-byte UDP events to the host. It draws nothing and does not consume or alter game input.
+- **Host:** reads `/data/ps5vol/config.ini`, listens for watcher events on loopback, syncs the WiiM's current volume/mute state every second, and sends `setPlayerCmd:vol:<n>` / `setPlayerCmd:mute:<n>`. It uses `libSceHttp` with an accept-all SSL callback because the WiiM's local certificate is self-signed.
+- **No custom HUD:** the bridge does not draw on screen. In the tested eARC/CEC setup the TV shows its own volume bar when the WiiM changes volume. If your TV does not mirror WiiM volume changes, volume still works but there is no overlay.
+
+## Requirements
+
+- A jailbroken PS5 with a working payload loader and kernel patch environment. Tested with **kstuff-lite**, **Payload Manager**, and **elfldr** on firmware 13.60.
+- A **WiiM Amp Pro** (or compatible Linkplay/WiiM device) on the same LAN, with a stable IPv4 address and its local HTTPS API reachable from the PS5. Port 80 is not required; the tested firmware answers only on HTTPS port 443.
+- The PS5 can reach the WiiM directly on the LAN (no guest-network isolation between them).
+- Optional: HDMI-CEC/eARC routing from TV to WiiM if you want the TV's native volume overlay.
+
+## Installation
+
+1. **Get `volbridge.elf`.** Build it with `./build.sh` (see [Building](#building)) or use a release asset.
+2. **Put it in Payload Manager.** The tested layout is:
+   ```text
+   /data/pldmgr/payloads/local/volbridge/volbridge.elf
+   ```
+   You can upload it through Payload Manager's web UI, or use `ps5upload`'s Payload Manager endpoints (`/api/ps5/pldmgr/store`).
+3. **Add it to the boot autoload list.** In Payload Manager's autoload list, add:
+   ```text
+   local/volbridge
+   ```
+   It must load **after** `local/kstuff`. Placing it at the end of the list is fine. Leave the existing entries and pauses unchanged. Example tail of an autoload list:
+   ```text
+   repo/ps5upload@...
+   repo/elfldr@...
+   local/breeze
+   local/volbridge
+   ```
+4. **Create the configuration file** on the PS5 at `/data/ps5vol/config.ini` (see [Configuration](#configuration)). The directory is created automatically after the payload's first run, or you can create it yourself.
+5. **Reboot the PS5.** After reaching the home screen, wait about **two minutes**. The host deliberately waits for `SceShellUI` to settle before attaching the watcher (this avoids injecting into a still-booting system UI).
+
+After the first successful run, files live under:
+
+```text
+/data/ps5vol/config.ini       your settings
+/data/ps5vol/volbridge.log    host + WiiM worker log
+/data/ps5vol/shellui.log      watcher log
+/data/ps5vol/crash.log        host crash log (if any)
+```
+
+### Updating
+
+- **Host-only changes** (WiiM IP, volume step, host code): replace `volbridge.elf` in Payload Manager, restart the host payload, or reboot. The watcher can stay loaded.
+- **Watcher changes** (`vol_shellui.elf`, compiled into the host): reboot the PS5. `SceShellUI` keeps an injected watcher until it restarts, and a second hook on the same `GamePad.GetData` entry cannot replace it in place. Reboot clears it.
+
+## Configuration
+
+`/data/ps5vol/config.ini` is a simple `key=value` file; lines starting with `#` or `;` are ignored.
+
+```ini
+# IPv4 address of the WiiM Amp Pro on your LAN.
+wiim_ip=192.168.1.50
+
+# WiiM volume points per volume step (1-20).
+volume_step=1
+```
+
+- **`wiim_ip`** (required) — IPv4 address of the WiiM. There is no built-in default. If it is missing or invalid, the host logs an error and re-reads the file every two seconds until a valid address appears.
+- **`volume_step`** (optional, default `1`) — integer from 1 to 20. `step` is accepted as an alias.
+- The file is read when the network worker starts. If it was valid and is then changed, restart the payload (or reboot) to apply the new values.
+- If the WiiM's LAN address changes, update `wiim_ip` and restart the payload. A DHCP reservation for the WiiM is recommended.
+
+## Building
+
+### Docker (recommended)
+
+Requirements: Docker, network access on the first run.
+
+```bash
+./build.sh
+```
+
+The script builds a local builder image from [`Dockerfile`](Dockerfile) on first use. The image pins PS5 Payload SDK **v0.50** by SHA-256 and provides clang-18/lld-18, CMake, Ninja, and Python 3.
+
+Outputs:
+
+```text
+out/volbridge.elf      host payload (the file you install)
+out/vol_shellui.elf    watcher, also embedded inside volbridge.elf
+```
+
+Only `out/volbridge.elf` needs to be copied to the PS5.
+
+### Manual build
+
+You need clang 18/lld 18, CMake ≥ 3.20, Ninja, Python 3, and the [PS5 Payload SDK](https://github.com/ps5-payload-dev/sdk) v0.50 at `PS5_PAYLOAD_SDK`.
+
+```bash
+export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+export LLVM_CONFIG=/usr/bin/llvm-config-18
+export PATH="$PS5_PAYLOAD_SDK/bin:$PATH"
+
+prospero-cmake -S upstream/source -B build -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DPS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK"
+cmake --build build --target volbridge -j"$(nproc)"
+```
+
+The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_shellui.elf`.
+
+### Source layout
+
+- `upstream/source/fps_monitor/shellui/vol_watcher.hpp` — pure R3/stick gesture logic (host-testable).
+- `upstream/source/fps_monitor/shellui/main.cpp` — ShellUI bootstrap, `GamePad.GetData` hook, UDP sender.
+- `upstream/source/fps_monitor/source/net_bridge.cpp` — config parser, WiiM HTTPS worker, loopback UDP listener.
+- `upstream/source/fps_monitor/source/main.cpp` — host lifecycle and watcher injection/watchdog.
+- `upstream/source/` — the OnionHEN/fps-monitor-panel support libraries kept from upstream (injection, detours, Mono helpers, etc.). Many upstream FPS/overlay files remain in the tree but are not built into `volbridge.elf`.
+
+## Troubleshooting
+
+Start with the logs:
+
+```bash
+# from the PS5 shell/FTP view
+tail -n 50 /data/ps5vol/volbridge.log
+tail -n 50 /data/ps5vol/shellui.log
+```
+
+A healthy start looks like:
+
+```text
+ps5vol: started pid=... uid=1
+ps5vol-net: WiiM at 192.168.1.50, volume_step=1
+ps5vol-net: listening on UDP 39032
+ps5vol-net: HTTP ready for 192.168.1.50 (volume_step=1)
+ps5vol-net: initial state vol=25 mute=0 (... ms)
+ps5vol: injecting watcher into SceShellUI pid=...
+ps5vol: watcher online pid=...
+```
+
+and in `shellui.log`:
+
+```text
+ps5vol-ui: GamePad.GetData hooked at 0x...
+ps5vol-ui: watcher online pid=... port=39032
+```
+
+| Symptom | Things to check |
+| --- | --- |
+| No volume changes right after boot | Wait ~2 minutes; the host waits for `SceShellUI` to settle. Check both logs. |
+| No volume changes at all | Is `wiim_ip` set correctly? Can the PS5 reach the WiiM? Does `volbridge.log` show `initial state` and `watcher online`? |
+| `no valid wiim_ip` in log | Create `/data/ps5vol/config.ini` with `wiim_ip=<address>`. The worker retries every 2 seconds. |
+| Log shows events, but volume does not change | Check `ps5vol-net` warnings for HTTP/SSL errors; confirm the WiiM API is reachable over HTTPS from the LAN. |
+| Mute does not trigger | Double-tap R3 quickly with the stick centred. A tilted tap is treated as a volume gesture and does not count; a triple tap does not mute. |
+| Volume changes but no TV overlay | The TV only shows its overlay if it mirrors WiiM volume changes over CEC/eARC. The PS5 does not draw an overlay. |
+| Game reacts to the gesture | R3 and stick input still reach the game. Avoid games that bind R3 heavily, or try a different control design. |
+| Watcher won't update | Reboot the PS5 to clear the old `SceShellUI` hook. |
+| WiiM IP changed | Update `wiim_ip` in `config.ini`, then restart the payload or reboot. |
+
+## Limitations
+
+- Tested only on PS5 system software 13.60 and a WiiM Amp Pro on the firmware noted above. Other firmware versions and WiiM/Linkplay models are untested.
+- The watcher relies on Mono/ShellUI internals and `GamePad.GetData`, which can change between system software versions.
+- The WiiM's local certificate is self-signed, so the host accepts any certificate for the configured IP. This is intended for a trusted local LAN only. Do not expose the WiiM or PS5 to an untrusted network.
+- Input pass-through is intentional: the game still sees R3 and right-stick movement. Fully suppressing the gesture would require a more invasive input hook.
+- The WiiM local HTTP API is community-documented and unofficial; firmware changes could alter it.
+- No on-screen HUD is drawn by this project.
+
+## Credits, AI disclosure, and license
+
+This project is built on the work of the PS5 homebrew community. In particular:
+
+- [`rawalakshay/fps-monitor-panel`](https://github.com/rawalakshay/fps-monitor-panel) and OnionHEN / LightningMods for the standalone payload bootstrap, ShellUI injection, `GamePad.GetData` shortcut pattern, detour/injection libraries, and support code.
+- [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk) and [elfldr](https://github.com/ps5-payload-dev/elfldr) for the toolchain, ELF/networking helpers and self-signed SSL callback pattern.
+- The WiiM / Linkplay community for documenting the local `httpapi.asp` commands.
+
+See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for full component notices and license terms.
+
+**AI disclosure:** this project's code and documentation were developed with the help of an AI coding assistant, and tested on the author's hardware.
+
+**License:** GNU General Public License v3.0 — see [`LICENSE`](LICENSE). Because this is a derivative of GPL-3.0 projects, any redistributed binaries must be accompanied by the corresponding source under the same license.
