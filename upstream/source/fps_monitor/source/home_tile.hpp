@@ -1,6 +1,6 @@
 /* PS5 Media-tab shortcut (title VOLB00001) that opens the settings page in
- * the PS5 browser. Added at payload start unless the user turned it off.
- * See home_tile.cpp.
+ * the PS5 browser. Always added/restored automatically at payload start; the
+ * settings page has no tile toggle. See home_tile.cpp.
  */
 #pragma once
 
@@ -15,11 +15,11 @@ extern pthread_mutex_t g_authid_mutex;
 
 /* Call once before the web server starts. Remembers how long after boot Sony
  * calls must wait (`boot_settle_sec` of uptime) and, in the background,
- * restores the shortcut, or adds it unless the user turned it off. */
+ * restores the shortcut or adds it automatically. */
 void home_tile_start(time_t boot_settle_sec);
 
-/* The user asks for the shortcut on or off (remembered for later payload
- * starts). Returns at once; one worker thread applies the latest request. */
+/* Legacy explicit on/off request kept for the unbuilt upstream web UI; the
+ * current settings page only reads home_tile_state() for diagnostics. */
 void home_tile_request(bool on);
 
 struct HomeTileState {

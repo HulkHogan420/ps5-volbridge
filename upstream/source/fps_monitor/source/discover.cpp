@@ -6,11 +6,13 @@
 #include "discover.hpp"
 
 #include "json_util.hpp"
+#include "settings_util.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -131,8 +133,7 @@ bool parse_http_url(const std::string &url, std::string &ip, int &port,
       return false;
     port = p;
   }
-  in_addr addr {};
-  if (inet_pton(AF_INET, host.c_str(), &addr) != 1)
+  if (!ps5vol::web::valid_lan_ipv4(host))
     return false;
   ip = host;
   return true;
@@ -197,7 +198,10 @@ bool http_get_body(const std::string &ip, int port, const std::string &path,
   const int fd = tcp_connect(ip, port, deadline);
   if (fd < 0)
     return false;
-  const std::string request = "GET " + path + " HTTP/1.0\r\nHost: " + ip +
+  std::string host = ip;
+  if (port != 80)
+    host += ":" + std::to_string(port);
+  const std::string request = "GET " + path + " HTTP/1.0\r\nHost: " + host +
                               "\r\nConnection: close\r\n\r\n";
   bool ok = send_all(fd, request, deadline);
   std::string raw;
@@ -278,10 +282,19 @@ std::string quote_json(const std::string &s) {
 
 } // namespace
 
-std::string discover_wiim_json(int timeout_ms) {
+static pthread_mutex_t g_discover_cache_mu = PTHREAD_MUTEX_INITIALIZER;
+static std::string g_discover_cache_json;
+static int64_t g_discover_cache_ms = 0;
+static constexpr int64_t kDiscoverCacheTtlMs = 4000;
+
+std::string discover_wiim_json_uncached(int timeout_ms) {
   if (timeout_ms < 500)
     timeout_ms = 500;
-  const int64_t deadline = now_ms() + timeout_ms;
+  const int64_t start_ms = now_ms();
+  const int64_t deadline = start_ms + timeout_ms;
+  /* Keep the description-fetch phase bounded as well: a LAN full of chatty
+   * UPnP devices must not hold a settings-page client thread for long. */
+  const int64_t fetch_deadline = start_ms + timeout_ms + 2200;
 
   const int fd = socket(AF_INET, SOCK_DGRAM, 0);
   if (fd < 0)
@@ -352,7 +365,7 @@ std::string discover_wiim_json(int timeout_ms) {
   std::string json = "[";
   bool first = true;
   std::vector<std::string> seen_ips;
-  const size_t max_locations = std::min<size_t>(locations.size(), 12);
+  const size_t max_locations = std::min<size_t>(locations.size(), 8);
   for (size_t i = 0; i < max_locations; ++i) {
     std::string ip, path;
     int port = 80;
@@ -360,8 +373,12 @@ std::string discover_wiim_json(int timeout_ms) {
       continue;
     if (std::find(seen_ips.begin(), seen_ips.end(), ip) != seen_ips.end())
       continue;
+    const int64_t now = now_ms();
+    if (now >= fetch_deadline)
+      break;
+    const int64_t body_deadline = std::min(now + 1200, fetch_deadline);
     std::string body;
-    if (!http_get_body(ip, port, path, now_ms() + 1500, 32768, body))
+    if (!http_get_body(ip, port, path, body_deadline, 32768, body))
       continue;
     const std::string name = xml_tag(body, "friendlyName");
     const std::string model = xml_tag(body, "modelName");
@@ -383,4 +400,22 @@ std::string discover_wiim_json(int timeout_ms) {
   }
   json += "]";
   return json;
+}
+
+std::string discover_wiim_json(int timeout_ms) {
+  /* Serialize discovery and cache the result briefly so a few rapid clicks
+   * (or several clients) cannot each burn the full scan budget. */
+  pthread_mutex_lock(&g_discover_cache_mu);
+  const int64_t now = now_ms();
+  if (!g_discover_cache_json.empty() &&
+      now - g_discover_cache_ms < kDiscoverCacheTtlMs) {
+    const std::string cached = g_discover_cache_json;
+    pthread_mutex_unlock(&g_discover_cache_mu);
+    return cached;
+  }
+  const std::string result = discover_wiim_json_uncached(timeout_ms);
+  g_discover_cache_json = result;
+  g_discover_cache_ms = now_ms();
+  pthread_mutex_unlock(&g_discover_cache_mu);
+  return result;
 }

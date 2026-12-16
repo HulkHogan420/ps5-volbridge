@@ -7,6 +7,7 @@
  */
 #include "home_tile.hpp"
 #include "net_bridge.hpp"
+#include "runtime_status.hpp"
 #include "settings_server.hpp"
 #include "toolbox_injection.hpp"
 #include "version.hpp"
@@ -260,6 +261,12 @@ void maybe_notify_ready() {
 }
 
 } // namespace
+
+namespace ps5vol {
+
+bool watcher_online_runtime() { return ::watcher_online(); }
+
+} // namespace ps5vol
 
 int main() {
   (void)syscall(SYS_thr_set_name, -1, "ps5vol.elf");

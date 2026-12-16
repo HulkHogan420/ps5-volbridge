@@ -10,4 +10,4 @@
  *     "manufacturer":"Linkplay Technology Inc.","uuid":"..."}]
  * Blocking (roughly timeout_ms plus description fetches). Returns "[]" when
  * nothing is found or sockets fail. */
-std::string discover_wiim_json(int timeout_ms = 2200);
+std::string discover_wiim_json(int timeout_ms = 1800);

@@ -134,6 +134,30 @@ inline std::string canonical_modifier(const std::string &raw) {
   return out;
 }
 
+/* True when a D-pad up/down modifier can never arm on a D-pad volume axis
+ * (pressing the modifier itself tilts that axis). */
+inline bool modifier_conflicts_with_axis(const std::string &raw_modifier,
+                                         const std::string &axis) {
+  if (axis != "dpad")
+    return false;
+  const std::string canon = canonical_modifier(raw_modifier);
+  if (canon.empty())
+    return false;
+  size_t pos = 0;
+  while (pos <= canon.size()) {
+    size_t plus = canon.find('+', pos);
+    if (plus == std::string::npos)
+      plus = canon.size();
+    const std::string token = canon.substr(pos, plus - pos);
+    if (token == "up" || token == "down")
+      return true;
+    if (plus == canon.size())
+      break;
+    pos = plus + 1;
+  }
+  return false;
+}
+
 /* Canonical modifier string -> button mask. */
 inline bool modifier_mask(const std::string &raw, uint32_t &out) {
   const std::string canon = canonical_modifier(raw);

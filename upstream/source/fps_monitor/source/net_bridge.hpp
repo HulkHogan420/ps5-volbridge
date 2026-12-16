@@ -34,3 +34,8 @@ struct RawInputState {
 };
 
 void net_bridge_get_raw_input(RawInputState *out);
+
+/* Inject a watcher-style event ('U' down, 'D' up, 'M' mute) over loopback
+ * for the settings page's quick volume test buttons. Returns false when the
+ * datagram could not be sent. */
+bool net_bridge_send_event(char event);

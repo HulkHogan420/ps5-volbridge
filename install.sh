@@ -69,8 +69,8 @@ cleanup() {
 trap cleanup EXIT
 
 if [[ "$MODE" == "install" ]]; then
-  command -v curl >/dev/null 2>&1 || die "curl is required to download the release"
   if [[ -z "$FILE" ]]; then
+    command -v curl >/dev/null 2>&1 || die "curl is required to download the release"
     TMP_DIR="$(mktemp -d)"
     if [[ "$VERSION" == "latest" ]]; then
       BASE_URL="https://github.com/${REPO}/releases/latest/download"
@@ -125,9 +125,10 @@ def request(method, route, data=None, headers=None):
         body = e.read().decode("utf-8", "replace")
         raise SystemExit("[ps5vol] error: engine answered HTTP %d for %s: %s"
                          % (e.code, route, body[:400]))
-    except urllib.error.URLError as e:
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        reason = getattr(e, "reason", e)
         raise SystemExit("[ps5vol] error: cannot reach ps5upload engine at %s (%s)"
-                         % (engine, e.reason))
+                         % (engine, reason))
     try:
         return json.loads(body) if body else {}
     except json.JSONDecodeError:

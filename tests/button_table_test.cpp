@@ -44,6 +44,14 @@ int main() {
   assert(!modifier_mask("bogus", mask));
   assert(!modifier_mask("up+down+left+right+r3", mask));
 
+  assert(modifier_conflicts_with_axis("up", "dpad"));
+  assert(modifier_conflicts_with_axis("down+l1", "dpad"));
+  assert(modifier_conflicts_with_axis("d-pad", "right_y") == false);
+  assert(!modifier_conflicts_with_axis("l1+r1", "dpad"));
+  assert(!modifier_conflicts_with_axis("r3", "dpad"));
+  assert(!modifier_conflicts_with_axis("l1+up", "right_y"));
+  assert(!modifier_conflicts_with_axis("bogus", "dpad"));
+
   printf("button table tests passed\n");
   return 0;
 }

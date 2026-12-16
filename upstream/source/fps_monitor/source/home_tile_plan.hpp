@@ -1,5 +1,6 @@
 /* Media-tab shortcut: pure helpers (standard library only).
- * The console side is home_tile.cpp.
+ * The console side is home_tile.cpp. The shortcut is automatic; the settings
+ * page has no tile on/off control.
  */
 #pragma once
 
@@ -27,7 +28,7 @@ constexpr bool install_ok(int rc) {
 }
 
 /* At payload start: restore the tile the user has (marker), add it on first
- * run, and leave it off once the user turned it off (opt-out file). */
+ * run; opted_out is only a legacy marker from the unbuilt upstream web UI. */
 enum class Start { Restore, Add, Nothing };
 
 constexpr Start start_action(bool marker, bool opted_out) {

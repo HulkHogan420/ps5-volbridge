@@ -2,22 +2,28 @@
  *
  * Serves a small self-contained page on port 8085 and a tiny JSON/form API:
  *   GET  /              -> embedded HTML page
- *   GET  /api/config    -> current applied config + live WiiM status snapshot
- *   POST /api/config    -> form fields wiim_ip, volume_step, controls
+ *   GET  /api/config    -> current applied config + live WiiM/watcher/tile status
+ *   POST /api/config    -> form fields wiim_ip, volume_step, controls, PIN changes
+ *   POST /api/volume    -> form field action=up|down|mute (quick test buttons)
  *   GET  /api/learn     -> latest raw primary-controller button state
  *   GET  /api/logs      -> version + tails of the host/watcher/crash logs
  *   GET  /api/discover  -> SSDP-discovered WiiM/Linkplay devices (blocking)
  *
  * Saving writes /data/ps5vol/config.ini atomically and asks the network
- * worker to reload it. There is no authentication: intended for a trusted
- * home LAN only. One short-lived thread per connection, max 4 clients.
+ * worker to reload it. /api/ endpoints are gated by an optional settings PIN, requests
+ * must carry an allowed Host header (IP literal or localhost), and POSTs with
+ * an Origin/Referer must match http://<Host>. Intended for a trusted home LAN
+ * only. One short-lived thread per connection, max 4 clients.
  */
 #include "settings_server.hpp"
 
 #include "button_table.hpp"
 #include "discover.hpp"
+#include "home_tile.hpp"
 #include "json_util.hpp"
 #include "net_bridge.hpp"
+#include "runtime_status.hpp"
+#include "settings_util.hpp"
 #include "version.hpp"
 
 #include <onion/log.h>
@@ -30,6 +36,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -142,11 +149,18 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     <input id="new_pin" type="password" placeholder="Leave blank to keep current" autocomplete="new-password" maxlength="64">
     <label class="check" for="clear_pin"><input id="clear_pin" type="checkbox"> Remove PIN protection</label>
     <p class="fine">A PIN is optional (4&ndash;64 visible characters, no spaces). When set, it is required for the settings page API; it is not a PS5 login.</p>
+    <p class="fine" id="pin_state">PIN protection: checking...</p>
     <button id="save" type="submit">Save &amp; apply</button>
     <div class="row">
       <button type="button" id="test_btn" class="secondary-btn">Test connection</button>
     </div>
     <p class="fine">Test connection saves the current settings, then checks whether the WiiM answers.</p>
+    <div class="row">
+      <button type="button" id="vol_down_btn" class="secondary-btn">Vol &minus;</button>
+      <button type="button" id="vol_up_btn" class="secondary-btn">Vol +</button>
+      <button type="button" id="mute_btn" class="secondary-btn">Mute</button>
+    </div>
+    <p class="fine">Quick volume test buttons send the same commands as the controller.</p>
     <div id="msg" class="msg"></div>
   </form>
 
@@ -162,6 +176,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   <section id="diagnostics_card" class="card">
     <h2>Diagnostics</h2>
     <p class="fine">Version <strong id="version">...</strong> &middot; logs may contain local IP addresses; share with care.</p>
+    <p class="fine" id="runtime_status">Watcher: checking &middot; Tile: checking</p>
     <div class="row">
       <button type="button" id="logs_btn" class="secondary-btn">Show logs</button>
       <button type="button" id="logs_refresh_btn" class="secondary-btn" hidden>Refresh logs</button>
@@ -196,14 +211,21 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   var pinBtn = document.getElementById('pin_btn');
   var pinMsg = document.getElementById('pin_msg');
   var diagnosticsCard = document.getElementById('diagnostics_card');
+  var runtimeEl = document.getElementById('runtime_status');
+  var pinStateEl = document.getElementById('pin_state');
+  var volDownBtn = document.getElementById('vol_down_btn');
+  var volUpBtn = document.getElementById('vol_up_btn');
+  var muteBtn = document.getElementById('mute_btn');
   var newPinEl = document.getElementById('new_pin');
   var clearPinEl = document.getElementById('clear_pin');
   var logsVisible = false;
   var sessionPin = '';
   var pinCardShown = false;
+  var watcherOnline = false;
   var dirty = false;
   var listening = false;
   var learnBaseline = -1;
+  var learnDeadline = 0;
   var learnTimer = null;
   var LEARN_HINT = 'Click the button, then press any controller button or chord (up to 4) and release to bind it.';
 
@@ -316,11 +338,12 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     var previous = sessionPin;
     sessionPin = pin;
     apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
-      if (r.status === 401) {
-        sessionPin = previous;
-        throw new Error('Incorrect PIN.');
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (r.status === 401) throw new Error('Incorrect PIN.');
+          throw new Error(j.error || ('HTTP ' + r.status));
+        });
       }
-      if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function () {
       pinInput.value = '';
@@ -328,16 +351,28 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       showPinGate(false);
       load(true);
     }).catch(function (e) {
+      sessionPin = previous;
       pinMsg.textContent = e.message;
     }).finally(function () {
       pinBtn.disabled = false;
     });
   }
 
+  function renderRuntime(j) {
+    watcherOnline = !!j.watcher_online;
+    var tileText = j.tile_busy ? (j.tile_on ? 'adding' : 'removing')
+                               : (j.tile_on ? 'installed' : 'not installed');
+    runtimeEl.textContent = 'Watcher: ' + (watcherOnline ? 'online' : 'offline') +
+      ' \u00b7 Tile: ' + tileText;
+  }
+
   function load(forceFields) {
     apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
-      if (r.status === 401) {
+      if (r.status === 401 || r.status === 429) {
+        sessionPin = '';
         showPinGate(true);
+        if (r.status === 429)
+          pinMsg.textContent = 'Too many PIN attempts; wait a few seconds and try again.';
         return null;
       }
       if (!r.ok) throw new Error('HTTP ' + r.status);
@@ -346,6 +381,8 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       if (!j) return;
       showPinGate(false);
       if (j.version) versionEl.textContent = j.version;
+      if (pinStateEl) pinStateEl.textContent = 'PIN protection: ' + (j.pin_set ? 'On' : 'Off');
+      renderRuntime(j);
       if (!listening && (forceFields || !dirty)) {
         ipEl.value = j.wiim_ip || '';
         stepEl.value = j.volume_step || 1;
@@ -372,7 +409,12 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       stopLearning('Binding cancelled. ' + LEARN_HINT);
       return;
     }
+    if (!watcherOnline) {
+      learnMsg.textContent = 'Watcher is not online yet. Wait for the ready notification or check Diagnostics.';
+      return;
+    }
     listening = true;
+    learnDeadline = Date.now() + 10000;
     modBtn.classList.add('listening');
     modBtn.textContent = 'Press a button or chord...';
     learnMsg.textContent = 'Listening... press a button or chord (up to 4), then release to confirm. Click again to cancel.';
@@ -383,7 +425,13 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       if (!listening) return;
       learnBaseline = base.completed_seq || 0;
       learnTimer = setInterval(function () {
+        if (!listening) return;
+        if (Date.now() > learnDeadline) {
+          stopLearning('No controller input detected. Click to try again.');
+          return;
+        }
         apiFetch('/api/learn', { cache: 'no-store' }).then(function (r) {
+          if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.json();
         }).then(function (j) {
           if (!listening) return;
@@ -434,6 +482,10 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       showMsg('The volume modifier is not valid. Click the button and bind it again.', 'bad');
       return null;
     }
+    if (axis === 'dpad' && /(^|\+)(up|down)(\+|$)/.test(modifier)) {
+      showMsg('D-pad up/down cannot be the modifier when the volume axis is D-pad.', 'bad');
+      return null;
+    }
     if (!clearPin && newPin && !/^[\x21-\x7e]{4,64}$/.test(newPin)) {
       showMsg('New PIN must be 4-64 visible characters with no spaces.', 'bad');
       return null;
@@ -469,6 +521,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       if (data.clearPin) sessionPin = '';
       else if (data.newPin) sessionPin = data.newPin;
     }
+    if (pinStateEl) pinStateEl.textContent = 'PIN protection: ' + (sessionPin ? 'On' : 'Off');
     newPinEl.value = '';
     clearPinEl.checked = false;
   }
@@ -567,6 +620,31 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     });
   }
 
+  function postVolume(action, label) {
+    volDownBtn.disabled = true;
+    volUpBtn.disabled = true;
+    muteBtn.disabled = true;
+    apiFetch('/api/volume', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ action: action }).toString()
+    }).then(function (r) {
+      return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }).then(function (j) {
+        if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+        return j;
+      });
+    }).then(function () {
+      showMsg(label + ' sent.', 'good');
+      setTimeout(function () { load(false); }, 500);
+    }).catch(function (e) {
+      showMsg('Could not send ' + label.toLowerCase() + ': ' + e.message, 'bad');
+    }).finally(function () {
+      volDownBtn.disabled = false;
+      volUpBtn.disabled = false;
+      muteBtn.disabled = false;
+    });
+  }
+
   function fetchLogs() {
     logsBtn.disabled = true;
     logsRefreshBtn.disabled = true;
@@ -612,6 +690,9 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   modBtn.addEventListener('click', startLearning);
   discoverBtn.addEventListener('click', discoverWiiM);
   testBtn.addEventListener('click', testConnection);
+  volDownBtn.addEventListener('click', function () { postVolume('down', 'Volume down'); });
+  volUpBtn.addEventListener('click', function () { postVolume('up', 'Volume up'); });
+  muteBtn.addEventListener('click', function () { postVolume('mute', 'Mute toggle'); });
   logsBtn.addEventListener('click', toggleLogs);
   logsRefreshBtn.addEventListener('click', fetchLogs);
   pinBtn.addEventListener('click', unlockSettings);
@@ -667,6 +748,8 @@ const char *reason(int code) {
     return "Method Not Allowed";
   case 413:
     return "Payload Too Large";
+  case 429:
+    return "Too Many Requests";
   case 500:
     return "Internal Server Error";
   case 503:
@@ -690,16 +773,24 @@ bool send_all(int fd, const char *p, size_t n) {
 }
 
 void respond(int fd, int code, const char *type, const char *body, size_t len) {
-  char head[256];
+  char head[1024];
   const int n = snprintf(head, sizeof(head),
                          "HTTP/1.1 %d %s\r\n"
                          "Content-Type: %s\r\n"
                          "Content-Length: %zu\r\n"
                          "Cache-Control: no-store\r\n"
                          "X-Content-Type-Options: nosniff\r\n"
+                         "X-Frame-Options: DENY\r\n"
+                         "Referrer-Policy: no-referrer\r\n"
+                         "Content-Security-Policy: default-src 'self'; "
+                         "script-src 'self' 'unsafe-inline'; "
+                         "style-src 'self' 'unsafe-inline'; "
+                         "connect-src 'self'; img-src 'self' data:; "
+                         "base-uri 'none'; frame-ancestors 'none'; "
+                         "form-action 'self'\r\n"
                          "Connection: close\r\n\r\n",
                          code, reason(code), type, len);
-  if (n > 0) {
+  if (n > 0 && (size_t)n < sizeof(head)) {
     (void)send_all(fd, head, (size_t)n);
     (void)send_all(fd, body, len);
   }
@@ -715,43 +806,18 @@ void respond_error(int fd, int code, const char *message) {
   respond_json(fd, code, json);
 }
 
-bool valid_wiim_ip(const std::string &text) {
-  in_addr addr {};
-  if (inet_pton(AF_INET, text.c_str(), &addr) != 1)
-    return false;
-  const uint32_t h = ntohl(addr.s_addr);
-  if (h == 0 || (h >> 24) == 127 || (h >> 28) == 0xE || h == 0xFFFFFFFFu)
-    return false;
-  return true;
-}
-
-void trim_string(std::string &s) {
-  size_t start = 0;
-  while (start < s.size() && (s[start] == ' ' || s[start] == '\t' ||
-                              s[start] == '\r' || s[start] == '\n'))
-    ++start;
-  size_t end = s.size();
-  while (end > start && (s[end - 1] == ' ' || s[end - 1] == '\t' ||
-                         s[end - 1] == '\r' || s[end - 1] == '\n'))
-    --end;
-  s = s.substr(start, end - start);
-}
-
 using ps5vol::canonical_modifier;
-
-std::string normalize_axis(const std::string &raw) {
-  std::string s = raw;
-  trim_string(s);
-  if (s == "right_y" || s == "left_y" || s == "dpad")
-    return s;
-  if (s == "right")
-    return "right_y";
-  if (s == "left")
-    return "left_y";
-  if (s == "d-pad")
-    return "dpad";
-  return "";
-}
+using ps5vol::modifier_conflicts_with_axis;
+using ps5vol::web::form_get;
+using ps5vol::web::header_value;
+using ps5vol::web::host_allowed;
+using ps5vol::web::normalize_axis;
+using ps5vol::web::parse_content_length;
+using ps5vol::web::same_origin_post;
+using ps5vol::web::trim_string;
+using ps5vol::web::url_decode;
+using ps5vol::web::valid_pin;
+using ps5vol::web::valid_unicast_ipv4;
 
 /* Reads the control settings from config.ini, falling back to the defaults. */
 void read_control_settings(std::string &modifier, std::string &axis) {
@@ -786,68 +852,6 @@ void read_control_settings(std::string &modifier, std::string &axis) {
         axis = a;
     }
   }
-}
-
-std::string url_decode(const std::string &in) {
-  std::string out;
-  out.reserve(in.size());
-  for (size_t i = 0; i < in.size(); ++i) {
-    const char c = in[i];
-    if (c == '+') {
-      out.push_back(' ');
-    } else if (c == '%' && i + 2 < in.size()) {
-      auto hex = [](char x) -> int {
-        if (x >= '0' && x <= '9')
-          return x - '0';
-        if (x >= 'a' && x <= 'f')
-          return x - 'a' + 10;
-        if (x >= 'A' && x <= 'F')
-          return x - 'A' + 10;
-        return -1;
-      };
-      const int hi = hex(in[i + 1]), lo = hex(in[i + 2]);
-      if (hi >= 0 && lo >= 0) {
-        out.push_back((char)((hi << 4) | lo));
-        i += 2;
-      } else {
-        out.push_back(c);
-      }
-    } else {
-      out.push_back(c);
-    }
-  }
-  return out;
-}
-
-bool form_get(const std::string &body, const char *key, std::string &out) {
-  size_t pos = 0;
-  while (pos <= body.size()) {
-    size_t amp = body.find('&', pos);
-    if (amp == std::string::npos)
-      amp = body.size();
-    const std::string pair = body.substr(pos, amp - pos);
-    const size_t eq = pair.find('=');
-    if (eq != std::string::npos &&
-        url_decode(pair.substr(0, eq)) == key) {
-      out = url_decode(pair.substr(eq + 1));
-      return true;
-    }
-    if (amp == body.size())
-      break;
-    pos = amp + 1;
-  }
-  return false;
-}
-
-/* Optional settings PIN: 4-64 visible ASCII characters, no spaces. */
-bool valid_pin(const std::string &pin) {
-  if (pin.size() < 4 || pin.size() > 64)
-    return false;
-  for (const unsigned char c : pin) {
-    if (c < 0x21 || c > 0x7e)
-      return false;
-  }
-  return true;
 }
 
 /* Reads the optional settings_pin key from config.ini ("" when unset). */
@@ -886,9 +890,10 @@ bool write_config(const std::string &ip, int step, const std::string &modifier,
                   const std::string &axis, const std::string &pin) {
   (void)mkdir("/data/ps5vol", 0777);
   const char *tmp = "/data/ps5vol/config.ini.tmp";
-  const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+  const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
   if (fd < 0)
     return false;
+  (void)fchmod(fd, 0600);
   char out[768];
   int n;
   if (pin.empty()) {
@@ -947,18 +952,23 @@ void respond_config(int fd) {
   read_settings_pin(pin);
   const bool configured = s.wiim_ip[0] != 0;
   const bool synced = configured && s.synced;
-  char json[1024];
+  const bool watcher_online = ps5vol::watcher_online_runtime();
+  const HomeTileState tile = home_tile_state();
+  char json[1200];
   snprintf(json, sizeof(json),
            "{\"version\":\"%s\",\"wiim_ip\":\"%s\",\"volume_step\":%d,"
            "\"control_modifier\":\"%s\",\"control_axis\":\"%s\","
            "\"pin_set\":%s,\"synced\":%s,\"volume\":%d,\"mute\":%s,"
-           "\"age_ms\":%lld}",
+           "\"age_ms\":%lld,\"watcher_online\":%s,\"tile_on\":%s,"
+           "\"tile_busy\":%s}",
            ps5vol::kVersion, configured ? s.wiim_ip : "",
            s.volume_step > 0 ? s.volume_step : 1, modifier.c_str(),
            axis.c_str(), pin.empty() ? "false" : "true",
            synced ? "true" : "false", synced ? s.volume : -1,
            (synced && s.mute) ? "true" : "false",
-           synced ? s.last_sync_age_ms : -1LL);
+           synced ? s.last_sync_age_ms : -1LL,
+           watcher_online ? "true" : "false",
+           tile.on ? "true" : "false", tile.busy ? "true" : "false");
   respond_json(fd, 200, json);
 }
 
@@ -1063,7 +1073,7 @@ void handle_post_config(int fd, const std::string &body) {
     respond_error(fd, 400, "missing wiim_ip or volume_step");
     return;
   }
-  if (!valid_wiim_ip(ip)) {
+  if (!valid_unicast_ipv4(ip)) {
     respond_error(fd, 400, "wiim_ip must be a valid unicast IPv4 address");
     return;
   }
@@ -1096,6 +1106,11 @@ void handle_post_config(int fd, const std::string &body) {
       return;
     }
   }
+  if (modifier_conflicts_with_axis(modifier, axis)) {
+    respond_error(fd, 400,
+                  "control_modifier cannot use D-pad up/down with the D-pad axis");
+    return;
+  }
 
   /* Optional PIN changes: clear_pin=1 removes it; a non-empty new_pin sets
    * it; otherwise the current value is kept. */
@@ -1127,6 +1142,30 @@ void handle_post_config(int fd, const std::string &body) {
   respond_json(fd, 200, "{\"ok\":true}");
 }
 
+void handle_post_volume(int fd, const std::string &body) {
+  std::string action;
+  if (!form_get(body, "action", action)) {
+    respond_error(fd, 400, "missing action");
+    return;
+  }
+  char token = 0;
+  if (action == "up")
+    token = 'D';
+  else if (action == "down")
+    token = 'U';
+  else if (action == "mute" || action == "toggle_mute")
+    token = 'M';
+  else {
+    respond_error(fd, 400, "action must be up, down or mute");
+    return;
+  }
+  if (!net_bridge_send_event(token)) {
+    respond_error(fd, 503, "network worker is not ready");
+    return;
+  }
+  respond_json(fd, 200, "{\"ok\":true}");
+}
+
 /* Returns the body offset after the blank line, or 0 if headers are not
  * complete yet. */
 size_t find_header_end(const char *buf, size_t len) {
@@ -1140,95 +1179,78 @@ size_t find_header_end(const char *buf, size_t len) {
   return 0;
 }
 
-/* Case-insensitive header lookup (first match), value trimmed. */
-bool header_value(const char *headers, size_t len, const char *name,
-                  std::string &out) {
-  const size_t name_len = strlen(name);
-  size_t pos = 0;
-  while (pos < len) {
-    size_t eol = pos;
-    while (eol + 1 < len && !(headers[eol] == '\r' && headers[eol + 1] == '\n'))
-      ++eol;
-    const size_t line_len = eol - pos;
-    if (line_len > name_len && strncasecmp(headers + pos, name, name_len) == 0 &&
-        headers[pos + name_len] == ':') {
-      size_t a = pos + name_len + 1;
-      size_t b = pos + line_len;
-      while (a < b && (headers[a] == ' ' || headers[a] == '\t'))
-        ++a;
-      while (b > a && (headers[b - 1] == ' ' || headers[b - 1] == '\t'))
-        --b;
-      out.assign(headers + a, b - a);
-      return true;
-    }
-    pos = eol + 2;
-  }
-  return false;
+int64_t monotonic_ms() {
+  timespec ts {};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-std::string lower_ascii(std::string s) {
-  for (char &c : s) {
-    if (c >= 'A' && c <= 'Z')
-      c = (char)(c - 'A' + 'a');
+/* Per-source-IP throttle for wrong PINs. Missing PINs (the locked page polls
+ * /api/config without one) are not counted; only supplied wrong values are. */
+constexpr int kPinMaxFailures = 5;
+constexpr int64_t kPinFailureWindowMs = 60 * 1000;
+constexpr int64_t kPinLockoutMs = 15 * 1000;
+
+struct PinThrottleEntry {
+  bool used = false;
+  uint32_t ip = 0;
+  int failures = 0;
+  int64_t window_start_ms = 0;
+  int64_t locked_until_ms = 0;
+};
+PinThrottleEntry g_pin_throttle[8];
+pthread_mutex_t g_pin_throttle_mu = PTHREAD_MUTEX_INITIALIZER;
+
+PinThrottleEntry *pin_entry_locked(uint32_t ip, bool create, int64_t now) {
+  PinThrottleEntry *empty = nullptr;
+  PinThrottleEntry *oldest = nullptr;
+  for (PinThrottleEntry &e : g_pin_throttle) {
+    if (e.used && e.ip == ip)
+      return &e;
+    if (!e.used && !empty)
+      empty = &e;
+    if (e.used && (!oldest || e.window_start_ms < oldest->window_start_ms))
+      oldest = &e;
   }
-  return s;
+  if (!create)
+    return nullptr;
+  PinThrottleEntry *e = empty ? empty : oldest;
+  *e = PinThrottleEntry {};
+  e->used = true;
+  e->ip = ip;
+  e->window_start_ms = now;
+  return e;
 }
 
-/* Browsers send Origin or Referer on cross-origin form/fetch POSTs. Reject a
- * POST whose Origin/Referer is present and does not match http://<Host>.
- * Non-browser clients (curl, install.sh) send neither and remain allowed. */
-bool same_origin_post(const char *headers, size_t len) {
-  std::string origin, referer, host;
-  const bool has_origin = header_value(headers, len, "Origin", origin);
-  const bool has_referer = header_value(headers, len, "Referer", referer);
-  (void)header_value(headers, len, "Host", host);
-  if (!has_origin && !has_referer)
-    return true;
-  std::string source;
-  if (has_origin) {
-    source = origin;
-  } else {
-    const size_t scheme = referer.find("://");
-    if (scheme == std::string::npos)
-      return false;
-    const size_t start = scheme + 3;
-    const size_t slash = referer.find('/', start);
-    source = referer.substr(0, slash == std::string::npos ? referer.size()
-                                                          : slash);
-  }
-  if (source.empty() || host.empty())
-    return false;
-  return lower_ascii(source) == lower_ascii("http://" + host);
+bool pin_is_locked(uint32_t ip, int64_t now) {
+  pthread_mutex_lock(&g_pin_throttle_mu);
+  PinThrottleEntry *e = pin_entry_locked(ip, false, now);
+  const bool locked = e && e->locked_until_ms > now;
+  pthread_mutex_unlock(&g_pin_throttle_mu);
+  return locked;
 }
 
-/* Case-insensitive Content-Length lookup in the header block. */
-bool content_length(const char *headers, size_t len, size_t *out) {
-  size_t pos = 0;
-  while (pos < len) {
-    size_t eol = pos;
-    while (eol + 1 < len && !(headers[eol] == '\r' && headers[eol + 1] == '\n'))
-      ++eol;
-    const size_t line_len = eol - pos;
-    static const char kName[] = "Content-Length:";
-    const size_t name_len = sizeof(kName) - 1;
-    if (line_len > name_len && strncasecmp(headers + pos, kName, name_len) == 0) {
-      char value[32];
-      size_t vlen = line_len - name_len;
-      if (vlen >= sizeof(value))
-        return false;
-      memcpy(value, headers + pos + name_len, vlen);
-      value[vlen] = 0;
-      char *end = nullptr;
-      errno = 0;
-      const long n = strtol(value, &end, 10);
-      if (errno != 0 || end == value || n < 0)
-        return false;
-      *out = (size_t)n;
-      return true;
-    }
-    pos = eol + 2;
+void pin_record_failure(uint32_t ip, int64_t now) {
+  pthread_mutex_lock(&g_pin_throttle_mu);
+  PinThrottleEntry *e = pin_entry_locked(ip, true, now);
+  if (now - e->window_start_ms > kPinFailureWindowMs) {
+    e->failures = 0;
+    e->window_start_ms = now;
   }
-  return false;
+  if (++e->failures >= kPinMaxFailures) {
+    e->locked_until_ms = now + kPinLockoutMs;
+    e->failures = 0;
+    e->window_start_ms = now;
+  }
+  pthread_mutex_unlock(&g_pin_throttle_mu);
+}
+
+void pin_record_success(uint32_t ip) {
+  pthread_mutex_lock(&g_pin_throttle_mu);
+  PinThrottleEntry *e = pin_entry_locked(ip, false, 0);
+  if (e)
+    *e = PinThrottleEntry {};
+  pthread_mutex_unlock(&g_pin_throttle_mu);
 }
 
 void handle_connection(int fd) {
@@ -1236,6 +1258,13 @@ void handle_connection(int fd) {
   tv.tv_sec = kTimeoutSec;
   (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+  uint32_t peer_ip = 0;
+  sockaddr_in peer {};
+  socklen_t peer_len = sizeof(peer);
+  if (getpeername(fd, reinterpret_cast<sockaddr *>(&peer), &peer_len) == 0 &&
+      peer.sin_family == AF_INET)
+    peer_ip = peer.sin_addr.s_addr;
 
   char buf[kMaxHead + kMaxBody + 1];
   size_t got = 0;
@@ -1262,13 +1291,20 @@ void handle_connection(int fd) {
   const size_t first_len = first_eol < sizeof(first) - 1 ? first_eol : sizeof(first) - 1;
   memcpy(first, buf, first_len);
   first[first_len] = 0;
-  if (sscanf(first, "%15s %255s %15s", method, target, version) != 3) {
+  if (sscanf(first, "%15s %255s %15s", method, target, version) != 3 ||
+      strncmp(version, "HTTP/", 5) != 0) {
     respond_error(fd, 400, "bad request line");
     return;
   }
 
   size_t body_len = 0;
-  const bool has_body_len = content_length(buf, header_end, &body_len);
+  std::string content_len_text;
+  const bool has_body_len =
+      header_value(buf, header_end, "Content-Length", content_len_text);
+  if (has_body_len && !parse_content_length(content_len_text, &body_len)) {
+    respond_error(fd, 400, "invalid Content-Length");
+    return;
+  }
   if (has_body_len && body_len > kMaxBody) {
     respond_error(fd, 413, "request body too large");
     return;
@@ -1295,6 +1331,13 @@ void handle_connection(int fd) {
   if (query)
     *query = 0;
 
+  std::string host_header;
+  if (!header_value(buf, header_end, "Host", host_header) ||
+      !host_allowed(host_header)) {
+    respond_error(fd, 403, "host not allowed");
+    return;
+  }
+
   if (strcmp(method, "POST") == 0 && !same_origin_post(buf, header_end)) {
     respond_error(fd, 403, "cross-origin request refused");
     return;
@@ -1306,11 +1349,20 @@ void handle_connection(int fd) {
     std::string configured_pin, supplied_pin;
     read_settings_pin(configured_pin);
     if (!configured_pin.empty()) {
-      (void)header_value(buf, header_end, "X-PS5Vol-Pin", supplied_pin);
-      if (supplied_pin != configured_pin) {
+      const int64_t now = monotonic_ms();
+      if (pin_is_locked(peer_ip, now)) {
+        respond_error(fd, 429, "too many PIN attempts; try again later");
+        return;
+      }
+      const bool supplied =
+          header_value(buf, header_end, "X-PS5Vol-Pin", supplied_pin);
+      if (!supplied || supplied_pin != configured_pin) {
+        if (supplied && !supplied_pin.empty())
+          pin_record_failure(peer_ip, now);
         respond_error(fd, 401, "PIN required");
         return;
       }
+      pin_record_success(peer_ip);
     }
   }
 
@@ -1334,6 +1386,8 @@ void handle_connection(int fd) {
   if (strcmp(method, "POST") == 0) {
     if (strcmp(target, "/api/config") == 0) {
       handle_post_config(fd, body);
+    } else if (strcmp(target, "/api/volume") == 0) {
+      handle_post_volume(fd, body);
     } else {
       respond_error(fd, 404, "not found");
     }

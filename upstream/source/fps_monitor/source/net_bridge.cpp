@@ -16,6 +16,8 @@
  */
 #include "net_bridge.hpp"
 
+#include "settings_util.hpp"
+
 #include <onion/log.h>
 
 #include <arpa/inet.h>
@@ -43,6 +45,10 @@ int sceHttpTerm(int);
 int sceHttpCreateTemplate(int, const char *, int, int);
 int sceHttpsSetSslCallback(int, void *, void *);
 int sceHttpSetResponseHeaderMaxSize(int, size_t);
+int sceHttpSetResolveTimeOut(int, unsigned int);
+int sceHttpSetConnectTimeOut(int, unsigned int);
+int sceHttpSetSendTimeOut(int, unsigned int);
+int sceHttpSetRecvTimeOut(int, unsigned int);
 int sceHttpDeleteTemplate(int);
 int sceHttpCreateConnectionWithURL(int, const char *, int);
 int sceHttpDeleteConnection(int);
@@ -63,6 +69,8 @@ constexpr int kDefaultVolumeStep = 1;
 constexpr int64_t kSyncIdleMs = 1000;
 constexpr int64_t kSyncMaxAgeMs = 1500;
 constexpr int64_t kErrorLogEveryMs = 10000;
+/* Keep a dead WiiM from wedging the single network worker for long. */
+constexpr unsigned int kHttpTimeoutUs = 2u * 1000u * 1000u;
 
 int64_t monotonic_ms() {
   struct timespec ts {};
@@ -96,7 +104,7 @@ int g_ssl_ctx = -1;
 int g_http_ctx = -1;
 int g_tmpl = -1;
 int g_conn = -1;
-bool g_inited = false;
+bool g_net_inited = false;
 
 int g_vol = -1;
 int g_mute = -1;
@@ -177,13 +185,7 @@ char *trim(char *s) {
 }
 
 bool valid_wiim_ip(const char *text) {
-  in_addr addr {};
-  if (inet_pton(AF_INET, text, &addr) != 1)
-    return false;
-  const uint32_t h = ntohl(addr.s_addr);
-  if (h == 0 || (h >> 24) == 127 || (h >> 28) == 0xE || h == 0xFFFFFFFFu)
-    return false;
-  return true;
+  return text && ps5vol::web::valid_unicast_ipv4(text);
 }
 
 /* Reads wiim_ip and volume_step from config.ini into out. Does not touch the
@@ -256,22 +258,30 @@ bool http_open() {
   if (!g_cfg_valid)
     return false;
 
-  if (!g_inited) {
+  if (!g_net_inited) {
     if ((rc = sceNetInit()) != 0) {
       log_throttled(monotonic_ms(), "sceNetInit rc=%d (0x%x)", rc, (unsigned)rc);
       return false;
     }
-    if ((g_net_mem = sceNetPoolCreate("ps5vol", 32 * 1024, 0)) < 0) {
-      log_throttled(monotonic_ms(), "sceNetPoolCreate rc=%d (0x%x)", g_net_mem,
-                    (unsigned)g_net_mem);
+    g_net_inited = true;
+  }
+  if (g_net_mem < 0) {
+    const int mem = sceNetPoolCreate("ps5vol", 32 * 1024, 0);
+    if (mem < 0) {
+      log_throttled(monotonic_ms(), "sceNetPoolCreate rc=%d (0x%x)", mem,
+                    (unsigned)mem);
       return false;
     }
-    if ((g_ssl_ctx = sceSslInit(256 * 1024)) < 0) {
-      log_throttled(monotonic_ms(), "sceSslInit rc=%d (0x%x)", g_ssl_ctx,
-                    (unsigned)g_ssl_ctx);
+    g_net_mem = mem;
+  }
+  if (g_ssl_ctx < 0) {
+    const int ssl = sceSslInit(256 * 1024);
+    if (ssl < 0) {
+      log_throttled(monotonic_ms(), "sceSslInit rc=%d (0x%x)", ssl,
+                    (unsigned)ssl);
       return false;
     }
-    g_inited = true;
+    g_ssl_ctx = ssl;
   }
 
   if ((g_http_ctx = sceHttpInit(g_net_mem, g_ssl_ctx, 256 * 1024)) < 0) {
@@ -288,6 +298,10 @@ bool http_open() {
     return false;
   }
   (void)sceHttpSetResponseHeaderMaxSize(g_tmpl, 0x2000);
+  (void)sceHttpSetResolveTimeOut(g_tmpl, kHttpTimeoutUs);
+  (void)sceHttpSetConnectTimeOut(g_tmpl, kHttpTimeoutUs);
+  (void)sceHttpSetSendTimeOut(g_tmpl, kHttpTimeoutUs);
+  (void)sceHttpSetRecvTimeOut(g_tmpl, kHttpTimeoutUs);
   if ((rc = sceHttpsSetSslCallback(g_tmpl, reinterpret_cast<void *>(ssl_accept_all),
                                    nullptr)) < 0) {
     log_throttled(monotonic_ms(), "sceHttpsSetSslCallback rc=%d (0x%x)", rc,
@@ -305,6 +319,9 @@ bool http_open() {
     http_reset();
     return false;
   }
+  (void)sceHttpSetConnectTimeOut(g_conn, kHttpTimeoutUs);
+  (void)sceHttpSetSendTimeOut(g_conn, kHttpTimeoutUs);
+  (void)sceHttpSetRecvTimeOut(g_conn, kHttpTimeoutUs);
   LOG_INFO("ps5vol-net: HTTP ready for %s (volume_step=%d)", g_cfg.ip, g_cfg.step);
   return true;
 }
@@ -425,7 +442,7 @@ void process_event(char event, int64_t now) {
   else if (event == 'D')
     event = 'U';
 
-  if (!g_conn) {
+  if (g_conn < 0) {
     if (!http_open())
       return;
     g_synced = false;
@@ -577,7 +594,7 @@ void *net_worker(void *) {
 
     now = monotonic_ms();
     if (g_synced && now - g_last_sync_ms >= kSyncIdleMs) {
-      if (g_conn || http_open()) {
+      if (g_conn >= 0 || http_open()) {
         if (!sync_status(now)) {
           http_reset();
           g_synced = false;
@@ -585,7 +602,7 @@ void *net_worker(void *) {
       }
       publish_state();
     } else if (!g_synced && now - g_last_attempt_ms >= kSyncMaxAgeMs) {
-      if (g_conn || http_open()) {
+      if (g_conn >= 0 || http_open()) {
         if (!sync_status(now)) {
           http_reset();
           g_synced = false;
@@ -641,4 +658,20 @@ void net_bridge_get_raw_input(RawInputState *out) {
           ? (long long)(monotonic_ms() - completed_ms)
           : -1;
   *out = state;
+}
+
+bool net_bridge_send_event(char event) {
+  if (event != 'U' && event != 'D' && event != 'M')
+    return false;
+  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0)
+    return false;
+  sockaddr_in addr {};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(kEventPort);
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  const ssize_t n = sendto(fd, &event, 1, 0,
+                           reinterpret_cast<sockaddr *>(&addr), sizeof(addr));
+  close(fd);
+  return n == 1;
 }

@@ -1,5 +1,5 @@
-/* PS5 Media-tab shortcut, added at payload start unless the user turned it
- * off: a registered app, VOLB00001, whose
+/* PS5 Media-tab shortcut, always added/restored at payload start: a
+ * registered app, VOLB00001, whose
  * sce_sys/param.json deeplinkUri opens the PS5 browser on the settings page
  * (port 8085). Its folder is /data/ps5vol/tile/VOLB00001/
  * (sce_sys/param.json, sce_sys/icon0.png, a placeholder eboot.bin).
@@ -51,11 +51,11 @@ namespace {
 #define TILE_USER_APP "/user/app/" VOLB_TILE_ID
 #define TILE_APPMETA "/user/appmeta/" VOLB_TILE_ID
 
-/* Written after an add, deleted after a remove: the user wants the tile.
+/* Written after an add, deleted after a remove: the tile is registered.
  * Outside the tile folder, which the nullfs exposes to Sony. */
 constexpr const char *kMarker = TILE_PARENT "/registered";
-/* Written when the user turns the tile off, deleted when they turn it on:
- * without it, every payload start adds the tile. */
+/* Legacy opt-out marker from the unbuilt upstream web UI; the current settings
+ * page has no tile toggle, so normal installs never create it. */
 constexpr const char *kOptOut = TILE_PARENT "/off";
 constexpr const char *kSystemEx = "/system_ex/app/" VOLB_TILE_ID;
 /* ps5upload's tile tracker: mount.lnk under another name, because
@@ -629,7 +629,7 @@ void home_tile_start(time_t boot_settle_sec) {
 }
 
 void home_tile_request(bool on) {
-  /* The user's choice, kept across payload starts. */
+  /* Legacy explicit toggle; not exposed by the current settings page. */
   if (on) {
     if (unlink(kOptOut) != 0 && errno != ENOENT)
       LOG_WARN("ps5vol: home tile delete %s failed errno=%d", kOptOut,

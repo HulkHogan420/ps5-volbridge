@@ -14,7 +14,7 @@ jobs:
   test-and-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Check version matches tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -25,21 +25,21 @@ jobs:
             exit 1
           }
 
-      - name: Host unit tests and discovery compile check
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "20"
+
+      - name: Shellcheck scripts
         run: |
-          g++ -std=c++20 -Wall -Wextra -Werror \
-            -I upstream/source/fps_monitor/common \
-            -I upstream/source/fps_monitor/shellui \
-            tests/pad_test.cpp -o /tmp/pad_test
-          /tmp/pad_test
-          g++ -std=c++20 -Wall -Wextra -Werror \
-            -I upstream/source/fps_monitor/common \
-            tests/button_table_test.cpp -o /tmp/button_table_test
-          /tmp/button_table_test
-          g++ -std=c++20 -Wall -Wextra -Werror \
-            -I upstream/source/fps_monitor/common \
-            -I upstream/source/fps_monitor/source \
-            -c upstream/source/fps_monitor/source/discover.cpp -o /tmp/discover.o
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck install.sh build.sh test.sh
+
+      - name: Host unit tests, JS syntax check and installer test
+        run: ./test.sh
 
       - name: Build builder image
         run: docker build -t ps5vol-builder .
@@ -54,7 +54,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ps5-volbridge-${{ github.sha }}
           path: |
@@ -70,7 +70,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ps5-volbridge-${{ github.sha }}
           path: release
