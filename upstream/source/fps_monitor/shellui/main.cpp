@@ -130,24 +130,6 @@ ps5vol::Controls g_controls;
 bool g_controls_initialized = false;
 int64_t g_last_config_check_ms = 0;
 
-struct ModToken {
-  const char *id;
-  uint32_t bit;
-};
-
-/* Canonical order, shared with the settings server and web page. */
-constexpr ModToken kModifierTokens[] = {
-    {"l1", ps5vol::kL1},         {"r1", ps5vol::kR1},
-    {"l2", ps5vol::kL2},         {"r2", ps5vol::kR2},
-    {"l3", ps5vol::kL3},         {"r3", ps5vol::kR3},
-    {"touchpad", ps5vol::kTouchPad}, {"options", ps5vol::kOptions},
-    {"create", ps5vol::kCreate}, {"up", ps5vol::kUp},
-    {"down", ps5vol::kDown},     {"left", ps5vol::kLeft},
-    {"right", ps5vol::kRight},   {"triangle", ps5vol::kTriangle},
-    {"circle", ps5vol::kCircle}, {"cross", ps5vol::kCross},
-    {"square", ps5vol::kSquare},
-};
-
 const char *axis_name(ps5vol::Axis a) {
   switch (a) {
   case ps5vol::Axis::LeftY:
@@ -158,46 +140,6 @@ const char *axis_name(ps5vol::Axis a) {
   default:
     return "right_y";
   }
-}
-
-char *trim_ws(char *s);
-
-/* Parses a '+' separated list of button ids (1-4 buttons). Legacy single
- * values l1_r1 / l1r1 / touch_pad are accepted too. */
-bool parse_modifier_mask(const char *value_in, uint32_t &out) {
-  if (!value_in || !*value_in)
-    return false;
-  char buf[160];
-  if (std::strcmp(value_in, "l1_r1") == 0 || std::strcmp(value_in, "l1r1") == 0)
-    snprintf(buf, sizeof(buf), "l1+r1");
-  else if (std::strcmp(value_in, "touch_pad") == 0)
-    snprintf(buf, sizeof(buf), "touchpad");
-  else
-    snprintf(buf, sizeof(buf), "%s", value_in);
-
-  uint32_t mask = 0;
-  int count = 0;
-  char *save = nullptr;
-  for (char *tok = strtok_r(buf, "+", &save); tok;
-       tok = strtok_r(nullptr, "+", &save)) {
-    char *name = trim_ws(tok);
-    if (*name == 0)
-      continue;
-    bool found = false;
-    for (const ModToken &t : kModifierTokens) {
-      if (std::strcmp(name, t.id) == 0) {
-        mask |= t.bit;
-        found = true;
-        break;
-      }
-    }
-    if (!found || ++count > 4)
-      return false;
-  }
-  if (mask == 0 || (mask & ~ps5vol::kSupportedMask) != 0)
-    return false;
-  out = mask;
-  return true;
 }
 
 bool parse_axis(const char *s, ps5vol::Axis &out) {
@@ -250,7 +192,7 @@ void load_controls(ps5vol::Controls &out) {
     char *value = trim_ws(eq + 1);
     if (std::strcmp(key, "control_modifier") == 0) {
       uint32_t mask = 0;
-      if (parse_modifier_mask(value, mask))
+      if (ps5vol::modifier_mask(value, mask))
         out.modifier_mask = mask;
     } else if (std::strcmp(key, "control_axis") == 0) {
       ps5vol::Axis a;

@@ -4,7 +4,7 @@ This project touches shell internals and Sony's app installer, so the honest
 answer is: **one configuration is tested, and everything else is untested until
 someone reports it**. This page records what was actually verified on hardware.
 
-Tested with **v1.2.0 / v1.3.0** unless noted otherwise.
+Tested with **v1.2.0 / v1.3.0** and the **v1.4.0** host/API unless noted otherwise. The v1.4.0 watcher change shares the controller button table but keeps the same UDP protocol; the running v1.3.0 watcher stayed loaded during host/API testing, so the embedded v1.4.0 watcher itself awaits a reboot on hardware.
 
 ## Verified configuration
 
@@ -16,8 +16,9 @@ Tested with **v1.2.0 / v1.3.0** unless noted otherwise.
 | Discovery | SSDP MediaRenderer + UPnP description; reports name, model, manufacturer and UUID | Tested on the same LAN |
 | TV / audio path | Hisense TV + eARC/CEC to the WiiM; the TV's native volume overlay follows the WiiM's volume changes | Tested |
 | Controller | Standard DualSense (wireless) — buttons, sticks, press-to-bind capture, double-tap mute | Tested |
-| Settings page | HTTP API and embedded JavaScript exercised from a LAN client (`curl` + syntax checks); uses standard `fetch`/`URLSearchParams` and should work in any current browser | Server tested; browser-by-browser matrix untested |
-| Build | Ubuntu 24.04 Docker builder image, PS5 Payload SDK v0.50, clang/lld 18 | Tested |
+| Settings page | HTTP API and embedded JavaScript exercised from a LAN client (`curl` + syntax checks); v1.4.0 optional PIN gate (`X-PS5Vol-Pin`, 401s, set/change/clear) and same-origin `Origin`/`Referer` POST checks (403 cross-origin, curl without headers allowed); uses standard `fetch`/`URLSearchParams` and should work in any current browser | Server/API tested; browser-by-browser matrix untested |
+| Installer | `install.sh` install (release download with SHA-256 check and `--file`) and `--uninstall` tested against ps5upload engine + Payload Manager; autoload and stored payload restored afterwards | Tested |
+| Build | Ubuntu 24.04 Docker builder image, PS5 Payload SDK v0.50, clang/lld 18; host tests for pad logic and shared button table | Tested |
 
 ## What should work on other hardware (but is untested)
 

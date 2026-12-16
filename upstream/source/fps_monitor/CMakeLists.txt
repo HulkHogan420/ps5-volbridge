@@ -26,6 +26,7 @@ target_sources(volbridge_shellui PRIVATE
 )
 onion_target_debug_define(volbridge_shellui)
 target_include_directories(volbridge_shellui PRIVATE
+	"${D_CWD}/common"
 	"${D_CWD}/shellui"
 	"${D_SHELLUI}/include"
 	"${PROJECT_ROOT}/libonion_detour/include"
@@ -66,6 +67,7 @@ target_compile_definitions(volbridge PRIVATE
 )
 onion_target_debug_define(volbridge)
 target_include_directories(volbridge PRIVATE
+	"${D_CWD}/common"
 	"${D_CWD}/source"
 	"${PROJECT_ROOT}/daemon/include"
 	"${PROJECT_ROOT}/libonion_proc/include"

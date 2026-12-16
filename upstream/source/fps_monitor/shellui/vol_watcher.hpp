@@ -18,31 +18,9 @@
 
 #include <cstdint>
 
+#include "button_table.hpp"
+
 namespace ps5vol {
-
-/* GamePadButtons bits from Sce.PlayStation.Core.Input.GamePad.GetData. */
-inline constexpr uint32_t kLeft = 1U;
-inline constexpr uint32_t kUp = 2U;
-inline constexpr uint32_t kRight = 4U;
-inline constexpr uint32_t kDown = 8U;
-inline constexpr uint32_t kSquare = 16U;
-inline constexpr uint32_t kTriangle = 32U;
-inline constexpr uint32_t kCircle = 64U;
-inline constexpr uint32_t kCross = 128U;
-inline constexpr uint32_t kOptions = 256U;
-inline constexpr uint32_t kCreate = 512U;
-inline constexpr uint32_t kL1 = 1024U;
-inline constexpr uint32_t kR1 = 2048U;
-inline constexpr uint32_t kL2 = 4096U;
-inline constexpr uint32_t kR2 = 8192U;
-inline constexpr uint32_t kL3 = 16384U;
-inline constexpr uint32_t kR3 = 32768U;
-inline constexpr uint32_t kTouchPad = 262144U;
-inline constexpr uint32_t kIntercepted = 0x80000000U;
-
-inline constexpr uint32_t kSupportedMask =
-    kLeft | kUp | kRight | kDown | kSquare | kTriangle | kCircle | kCross |
-    kOptions | kCreate | kL1 | kR1 | kL2 | kR2 | kL3 | kR3 | kTouchPad;
 
 inline constexpr float kTiltOn = 0.65f;
 inline constexpr float kTiltOff = 0.35f;

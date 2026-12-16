@@ -14,6 +14,7 @@
  */
 #include "settings_server.hpp"
 
+#include "button_table.hpp"
 #include "discover.hpp"
 #include "json_util.hpp"
 #include "net_bridge.hpp"
@@ -86,6 +87,8 @@ button:disabled { opacity: 0.55; cursor: default; }
 .discover-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .dev-btn { width: 100%; margin-top: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #0e131a; color: var(--text); font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
 .dev-btn:hover { border-color: var(--accent); }
+.check { display: flex; align-items: center; gap: 8px; margin: 12px 0 0; color: var(--text); font-size: 14px; }
+.check input { width: auto; margin: 0; padding: 0; }
 .logs { margin-top: 10px; max-height: 360px; overflow: auto; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: #0e131a; color: #cfe0f5; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
 .msg { min-height: 22px; margin-top: 10px; font-size: 14px; }
 .msg.good { color: var(--ok); }
@@ -103,6 +106,17 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   <p class="sub">DualSense &rarr; WiiM Amp Pro &rarr; TV over eARC/CEC</p>
 
   <div id="status" class="card status">Loading status...</div>
+
+  <section id="pin_card" class="card" hidden>
+    <h2>Settings locked</h2>
+    <p class="fine">This page has a settings PIN. Enter it to view or change these settings.</p>
+    <label for="pin_input">PIN</label>
+    <input id="pin_input" type="password" autocomplete="off" maxlength="64">
+    <div class="row">
+      <button type="button" id="pin_btn" class="secondary-btn">Unlock</button>
+    </div>
+    <div id="pin_msg" class="msg bad"></div>
+  </section>
 
   <form id="form" class="card" autocomplete="off">
     <h2>Settings</h2>
@@ -124,6 +138,10 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       <option value="dpad">D-pad up / down</option>
     </select>
     <p class="fine">Hold the modifier and move the selected axis up or down. Double-tap the modifier with the axis centred to toggle mute.</p>
+    <label for="new_pin">Change settings PIN (optional)</label>
+    <input id="new_pin" type="password" placeholder="Leave blank to keep current" autocomplete="new-password" maxlength="64">
+    <label class="check" for="clear_pin"><input id="clear_pin" type="checkbox"> Remove PIN protection</label>
+    <p class="fine">A PIN is optional (4&ndash;64 visible characters, no spaces). When set, it is required for the settings page API; it is not a PS5 login.</p>
     <button id="save" type="submit">Save &amp; apply</button>
     <div class="row">
       <button type="button" id="test_btn" class="secondary-btn">Test connection</button>
@@ -141,7 +159,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     <p class="fine">The game still receives the modifier and axis input; the gesture is not suppressed. The native TV volume overlay follows the WiiM when the TV is linked over eARC/CEC.</p>
   </section>
 
-  <section class="card">
+  <section id="diagnostics_card" class="card">
     <h2>Diagnostics</h2>
     <p class="fine">Version <strong id="version">...</strong> &middot; logs may contain local IP addresses; share with care.</p>
     <div class="row">
@@ -151,7 +169,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     <pre id="logs" class="logs" hidden></pre>
   </section>
 
-  <p class="foot">LAN-only settings page &middot; no login, keep this PS5 on a trusted network<br>PS5 Volume Bridge</p>
+  <p class="foot">LAN-only settings page &middot; optional PIN, keep this PS5 on a trusted network<br>PS5 Volume Bridge</p>
 </main>
 <script>
 (function () {
@@ -173,32 +191,38 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   var logsBtn = document.getElementById('logs_btn');
   var logsRefreshBtn = document.getElementById('logs_refresh_btn');
   var logsEl = document.getElementById('logs');
+  var pinCard = document.getElementById('pin_card');
+  var pinInput = document.getElementById('pin_input');
+  var pinBtn = document.getElementById('pin_btn');
+  var pinMsg = document.getElementById('pin_msg');
+  var diagnosticsCard = document.getElementById('diagnostics_card');
+  var newPinEl = document.getElementById('new_pin');
+  var clearPinEl = document.getElementById('clear_pin');
   var logsVisible = false;
+  var sessionPin = '';
+  var pinCardShown = false;
   var dirty = false;
   var listening = false;
   var learnBaseline = -1;
   var learnTimer = null;
   var LEARN_HINT = 'Click the button, then press any controller button or chord (up to 4) and release to bind it.';
 
-  var BUTTONS = [
-    { bit: 0x400, id: 'l1', label: 'L1' },
-    { bit: 0x800, id: 'r1', label: 'R1' },
-    { bit: 0x1000, id: 'l2', label: 'L2' },
-    { bit: 0x2000, id: 'r2', label: 'R2' },
-    { bit: 0x4000, id: 'l3', label: 'L3' },
-    { bit: 0x8000, id: 'r3', label: 'R3' },
-    { bit: 0x40000, id: 'touchpad', label: 'Touchpad' },
-    { bit: 0x100, id: 'options', label: 'Options' },
-    { bit: 0x200, id: 'create', label: 'Create' },
-    { bit: 0x2, id: 'up', label: 'D-pad Up' },
-    { bit: 0x8, id: 'down', label: 'D-pad Down' },
-    { bit: 0x1, id: 'left', label: 'D-pad Left' },
-    { bit: 0x4, id: 'right', label: 'D-pad Right' },
-    { bit: 0x20, id: 'triangle', label: 'Triangle' },
-    { bit: 0x40, id: 'circle', label: 'Circle' },
-    { bit: 0x80, id: 'cross', label: 'Cross' },
-    { bit: 0x10, id: 'square', label: 'Square' }
-  ];
+  function apiFetch(url, opts) {
+    var options = opts || {};
+    var headers = {};
+    if (options.headers) {
+      for (var key in options.headers) {
+        if (Object.prototype.hasOwnProperty.call(options.headers, key)) {
+          headers[key] = options.headers[key];
+        }
+      }
+    }
+    if (sessionPin) headers['X-PS5Vol-Pin'] = sessionPin;
+    options.headers = headers;
+    return fetch(url, options);
+  }
+
+  var BUTTONS = __BUTTONS__;
 
   function maskParts(mask) {
     var parts = [];
@@ -264,11 +288,63 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       '<br><span>Volume ' + j.volume + ' / 100 &middot; ' + mute + ' &middot; synced ' + age + 's ago</span>';
   }
 
+  function showPinGate(locked) {
+    form.hidden = locked;
+    diagnosticsCard.hidden = locked;
+    if (locked) {
+      pinCard.hidden = false;
+      if (!pinCardShown) {
+        pinCardShown = true;
+        statusEl.className = 'card status off';
+        statusEl.innerHTML = '<strong>Settings locked.</strong><br><span>Enter the settings PIN to continue.</span>';
+        pinInput.focus();
+      }
+    } else {
+      pinCard.hidden = true;
+      pinCardShown = false;
+    }
+  }
+
+  function unlockSettings() {
+    var pin = pinInput.value;
+    if (!pin) {
+      pinMsg.textContent = 'Enter the PIN.';
+      return;
+    }
+    pinBtn.disabled = true;
+    pinMsg.textContent = '';
+    var previous = sessionPin;
+    sessionPin = pin;
+    apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
+      if (r.status === 401) {
+        sessionPin = previous;
+        throw new Error('Incorrect PIN.');
+      }
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function () {
+      pinInput.value = '';
+      pinMsg.textContent = '';
+      showPinGate(false);
+      load(true);
+    }).catch(function (e) {
+      pinMsg.textContent = e.message;
+    }).finally(function () {
+      pinBtn.disabled = false;
+    });
+  }
+
   function load(forceFields) {
-    fetch('/api/config', { cache: 'no-store' }).then(function (r) {
+    apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
+      if (r.status === 401) {
+        showPinGate(true);
+        return null;
+      }
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (j) {
+      if (!j) return;
+      showPinGate(false);
       if (j.version) versionEl.textContent = j.version;
       if (!listening && (forceFields || !dirty)) {
         ipEl.value = j.wiim_ip || '';
@@ -300,14 +376,14 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     modBtn.classList.add('listening');
     modBtn.textContent = 'Press a button or chord...';
     learnMsg.textContent = 'Listening... press a button or chord (up to 4), then release to confirm. Click again to cancel.';
-    fetch('/api/learn', { cache: 'no-store' }).then(function (r) {
+    apiFetch('/api/learn', { cache: 'no-store' }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (base) {
       if (!listening) return;
       learnBaseline = base.completed_seq || 0;
       learnTimer = setInterval(function () {
-        fetch('/api/learn', { cache: 'no-store' }).then(function (r) {
+        apiFetch('/api/learn', { cache: 'no-store' }).then(function (r) {
           return r.json();
         }).then(function (j) {
           if (!listening) return;
@@ -344,6 +420,8 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     var step = stepEl.value.trim();
     var modifier = modEl.value || 'r3';
     var axis = axisEl.value;
+    var newPin = newPinEl.value;
+    var clearPin = clearPinEl.checked;
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
       showMsg('Enter an IPv4 address like 192.168.1.50.', 'bad');
       return null;
@@ -356,14 +434,26 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       showMsg('The volume modifier is not valid. Click the button and bind it again.', 'bad');
       return null;
     }
-    return { ip: ip, step: step, modifier: modifier, axis: axis };
+    if (!clearPin && newPin && !/^[\x21-\x7e]{4,64}$/.test(newPin)) {
+      showMsg('New PIN must be 4-64 visible characters with no spaces.', 'bad');
+      return null;
+    }
+    return { ip: ip, step: step, modifier: modifier, axis: axis,
+             newPin: newPin, clearPin: clearPin };
   }
 
   function saveConfig(data) {
-    return fetch('/api/config', {
+    return apiFetch('/api/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ wiim_ip: data.ip, volume_step: data.step, control_modifier: data.modifier, control_axis: data.axis }).toString()
+      body: new URLSearchParams({
+        wiim_ip: data.ip,
+        volume_step: data.step,
+        control_modifier: data.modifier,
+        control_axis: data.axis,
+        new_pin: data.newPin || '',
+        clear_pin: data.clearPin ? '1' : ''
+      }).toString()
     }).then(function (r) {
       return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }).then(function (j) {
         if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
@@ -372,9 +462,15 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     });
   }
 
-  function applySavedUi() {
+  function applySavedUi(data) {
     dirty = false;
     learnMsg.textContent = LEARN_HINT;
+    if (data) {
+      if (data.clearPin) sessionPin = '';
+      else if (data.newPin) sessionPin = data.newPin;
+    }
+    newPinEl.value = '';
+    clearPinEl.checked = false;
   }
 
   function useDiscovered(dev) {
@@ -406,7 +502,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     discoverBtn.textContent = 'Searching...';
     discoverMsg.textContent = 'Searching the LAN for WiiM/Linkplay devices...';
     discoverList.textContent = '';
-    fetch('/api/discover', { cache: 'no-store' }).then(function (r) {
+    apiFetch('/api/discover', { cache: 'no-store' }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (list) {
@@ -432,10 +528,10 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     testBtn.disabled = true;
     showMsg('Saving and testing connection...', '');
     saveConfig(data).then(function () {
-      applySavedUi();
+      applySavedUi(data);
       var started = Date.now();
       function pollTest() {
-        fetch('/api/config', { cache: 'no-store' }).then(function (r) {
+        apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
           return r.json();
         }).then(function (j) {
           if (j.wiim_ip === data.ip && j.synced) {
@@ -474,7 +570,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   function fetchLogs() {
     logsBtn.disabled = true;
     logsRefreshBtn.disabled = true;
-    fetch('/api/logs', { cache: 'no-store' }).then(function (r) {
+    apiFetch('/api/logs', { cache: 'no-store' }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (j) {
@@ -518,6 +614,15 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   testBtn.addEventListener('click', testConnection);
   logsBtn.addEventListener('click', toggleLogs);
   logsRefreshBtn.addEventListener('click', fetchLogs);
+  pinBtn.addEventListener('click', unlockSettings);
+  pinInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      unlockSettings();
+    }
+  });
+  newPinEl.addEventListener('input', markDirty);
+  clearPinEl.addEventListener('change', markDirty);
 
   form.addEventListener('submit', function (ev) {
     ev.preventDefault();
@@ -527,7 +632,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     testBtn.disabled = true;
     showMsg('Saving...', '');
     saveConfig(data).then(function () {
-      applySavedUi();
+      applySavedUi(data);
       showMsg('Saved. Applying new settings...', 'good');
       setTimeout(function () { load(true); }, 900);
     }).catch(function (e) {
@@ -552,6 +657,10 @@ const char *reason(int code) {
     return "OK";
   case 400:
     return "Bad Request";
+  case 401:
+    return "Unauthorized";
+  case 403:
+    return "Forbidden";
   case 404:
     return "Not Found";
   case 405:
@@ -628,74 +737,7 @@ void trim_string(std::string &s) {
   s = s.substr(start, end - start);
 }
 
-struct ModToken {
-  const char *id;
-  uint32_t bit;
-};
-
-/* Canonical order, shared with the watcher and web page. */
-constexpr ModToken kModifierTokens[] = {
-    {"l1", 1024U},        {"r1", 2048U},       {"l2", 4096U},
-    {"r2", 8192U},        {"l3", 16384U},      {"r3", 32768U},
-    {"touchpad", 262144U}, {"options", 256U},  {"create", 512U},
-    {"up", 2U},           {"down", 8U},        {"left", 1U},
-    {"right", 4U},        {"triangle", 32U},   {"circle", 64U},
-    {"cross", 128U},      {"square", 16U},
-};
-
-/* Parses 1-4 button ids separated by '+'. Legacy values l1_r1 / l1r1 /
- * touch_pad are accepted. Returns the canonical string, or "" when invalid. */
-std::string canonical_modifier(const std::string &raw) {
-  std::string s = raw;
-  trim_string(s);
-  if (s == "l1_r1" || s == "l1r1")
-    s = "l1+r1";
-  else if (s == "touch_pad")
-    s = "touchpad";
-  if (s.empty())
-    return "";
-
-  uint32_t mask = 0;
-  int count = 0;
-  size_t pos = 0;
-  while (pos <= s.size()) {
-    size_t plus = s.find('+', pos);
-    if (plus == std::string::npos)
-      plus = s.size();
-    std::string token = s.substr(pos, plus - pos);
-    trim_string(token);
-    if (!token.empty()) {
-      bool found = false;
-      for (const ModToken &t : kModifierTokens) {
-        if (token == t.id) {
-          if ((mask & t.bit) == 0) {
-            mask |= t.bit;
-            ++count;
-          }
-          found = true;
-          break;
-        }
-      }
-      if (!found || count > 4)
-        return "";
-    }
-    if (plus == s.size())
-      break;
-    pos = plus + 1;
-  }
-  if (mask == 0)
-    return "";
-
-  std::string out;
-  for (const ModToken &t : kModifierTokens) {
-    if (mask & t.bit) {
-      if (!out.empty())
-        out += "+";
-      out += t.id;
-    }
-  }
-  return out;
-}
+using ps5vol::canonical_modifier;
 
 std::string normalize_axis(const std::string &raw) {
   std::string s = raw;
@@ -797,21 +839,76 @@ bool form_get(const std::string &body, const char *key, std::string &out) {
   return false;
 }
 
+/* Optional settings PIN: 4-64 visible ASCII characters, no spaces. */
+bool valid_pin(const std::string &pin) {
+  if (pin.size() < 4 || pin.size() > 64)
+    return false;
+  for (const unsigned char c : pin) {
+    if (c < 0x21 || c > 0x7e)
+      return false;
+  }
+  return true;
+}
+
+/* Reads the optional settings_pin key from config.ini ("" when unset). */
+void read_settings_pin(std::string &pin) {
+  pin.clear();
+  const int fd = open(kConfigPath, O_RDONLY);
+  if (fd < 0)
+    return;
+  char buf[2048];
+  const ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n <= 0)
+    return;
+  buf[n] = 0;
+  char *save = nullptr;
+  for (char *line = strtok_r(buf, "\n", &save); line;
+       line = strtok_r(nullptr, "\n", &save)) {
+    std::string text(line);
+    const size_t eq = text.find('=');
+    if (eq == std::string::npos)
+      continue;
+    std::string key = text.substr(0, eq);
+    trim_string(key);
+    if (key != "settings_pin")
+      continue;
+    std::string value = text.substr(eq + 1);
+    trim_string(value);
+    if (valid_pin(value)) {
+      pin = value;
+      return;
+    }
+  }
+}
+
 bool write_config(const std::string &ip, int step, const std::string &modifier,
-                  const std::string &axis) {
+                  const std::string &axis, const std::string &pin) {
   (void)mkdir("/data/ps5vol", 0777);
   const char *tmp = "/data/ps5vol/config.ini.tmp";
   const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
   if (fd < 0)
     return false;
-  char out[512];
-  const int n = snprintf(out, sizeof(out),
-                         "# PS5 Volume Bridge configuration\n"
-                         "wiim_ip=%s\n"
-                         "volume_step=%d\n"
-                         "control_modifier=%s\n"
-                         "control_axis=%s\n",
-                         ip.c_str(), step, modifier.c_str(), axis.c_str());
+  char out[768];
+  int n;
+  if (pin.empty()) {
+    n = snprintf(out, sizeof(out),
+                 "# PS5 Volume Bridge configuration\n"
+                 "wiim_ip=%s\n"
+                 "volume_step=%d\n"
+                 "control_modifier=%s\n"
+                 "control_axis=%s\n",
+                 ip.c_str(), step, modifier.c_str(), axis.c_str());
+  } else {
+    n = snprintf(out, sizeof(out),
+                 "# PS5 Volume Bridge configuration\n"
+                 "wiim_ip=%s\n"
+                 "volume_step=%d\n"
+                 "control_modifier=%s\n"
+                 "control_axis=%s\n"
+                 "settings_pin=%s\n",
+                 ip.c_str(), step, modifier.c_str(), axis.c_str(), pin.c_str());
+  }
   bool ok = n > 0 && (size_t)n < sizeof(out);
   if (ok) {
     size_t left = (size_t)n;
@@ -845,18 +942,21 @@ bool write_config(const std::string &ip, int step, const std::string &modifier,
 void respond_config(int fd) {
   NetBridgeState s {};
   net_bridge_get_state(&s);
-  std::string modifier, axis;
+  std::string modifier, axis, pin;
   read_control_settings(modifier, axis);
+  read_settings_pin(pin);
   const bool configured = s.wiim_ip[0] != 0;
   const bool synced = configured && s.synced;
-  char json[896];
+  char json[1024];
   snprintf(json, sizeof(json),
            "{\"version\":\"%s\",\"wiim_ip\":\"%s\",\"volume_step\":%d,"
            "\"control_modifier\":\"%s\",\"control_axis\":\"%s\","
-           "\"synced\":%s,\"volume\":%d,\"mute\":%s,\"age_ms\":%lld}",
+           "\"pin_set\":%s,\"synced\":%s,\"volume\":%d,\"mute\":%s,"
+           "\"age_ms\":%lld}",
            ps5vol::kVersion, configured ? s.wiim_ip : "",
            s.volume_step > 0 ? s.volume_step : 1, modifier.c_str(),
-           axis.c_str(), synced ? "true" : "false", synced ? s.volume : -1,
+           axis.c_str(), pin.empty() ? "false" : "true",
+           synced ? "true" : "false", synced ? s.volume : -1,
            (synced && s.mute) ? "true" : "false",
            synced ? s.last_sync_age_ms : -1LL);
   respond_json(fd, 200, json);
@@ -935,6 +1035,28 @@ void respond_discover(int fd) {
   respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
 }
 
+/* The page's JavaScript button table is generated from the same shared table
+ * the watcher and server use, so capture and parsing cannot drift apart. */
+std::string build_page() {
+  std::string buttons = "[";
+  for (size_t i = 0; i < ps5vol::kButtonCount; ++i) {
+    if (i != 0)
+      buttons += ",";
+    char item[160];
+    snprintf(item, sizeof(item), "{bit:0x%x,id:'%s',label:'%s'}",
+             ps5vol::kButtons[i].bit, ps5vol::kButtons[i].id,
+             ps5vol::kButtons[i].label);
+    buttons += item;
+  }
+  buttons += "]";
+  std::string page(kPage);
+  const std::string marker = "__BUTTONS__";
+  const size_t pos = page.find(marker);
+  if (pos != std::string::npos)
+    page.replace(pos, marker.size(), buttons);
+  return page;
+}
+
 void handle_post_config(int fd, const std::string &body) {
   std::string ip, step_text;
   if (!form_get(body, "wiim_ip", ip) || !form_get(body, "volume_step", step_text)) {
@@ -975,14 +1097,33 @@ void handle_post_config(int fd, const std::string &body) {
     }
   }
 
-  if (!write_config(ip, (int)step, modifier, axis)) {
+  /* Optional PIN changes: clear_pin=1 removes it; a non-empty new_pin sets
+   * it; otherwise the current value is kept. */
+  std::string pin;
+  read_settings_pin(pin);
+  std::string clear_pin, new_pin;
+  const bool cleared =
+      form_get(body, "clear_pin", clear_pin) &&
+      (clear_pin == "1" || clear_pin == "true" || clear_pin == "on");
+  if (cleared) {
+    pin.clear();
+  } else if (form_get(body, "new_pin", new_pin) && !new_pin.empty()) {
+    if (!valid_pin(new_pin)) {
+      respond_error(fd, 400, "new_pin must be 4-64 visible characters without spaces");
+      return;
+    }
+    pin = new_pin;
+  }
+
+  if (!write_config(ip, (int)step, modifier, axis, pin)) {
     respond_error(fd, 500, "could not write config.ini");
     return;
   }
   net_bridge_request_reload();
   LOG_INFO("ps5vol-web: config saved (wiim_ip=%s, volume_step=%ld, "
-           "modifier=%s, axis=%s)",
-           ip.c_str(), step, modifier.c_str(), axis.c_str());
+           "modifier=%s, axis=%s, pin_set=%s)",
+           ip.c_str(), step, modifier.c_str(), axis.c_str(),
+           pin.empty() ? "no" : "yes");
   respond_json(fd, 200, "{\"ok\":true}");
 }
 
@@ -997,6 +1138,67 @@ size_t find_header_end(const char *buf, size_t len) {
       return i + 4;
   }
   return 0;
+}
+
+/* Case-insensitive header lookup (first match), value trimmed. */
+bool header_value(const char *headers, size_t len, const char *name,
+                  std::string &out) {
+  const size_t name_len = strlen(name);
+  size_t pos = 0;
+  while (pos < len) {
+    size_t eol = pos;
+    while (eol + 1 < len && !(headers[eol] == '\r' && headers[eol + 1] == '\n'))
+      ++eol;
+    const size_t line_len = eol - pos;
+    if (line_len > name_len && strncasecmp(headers + pos, name, name_len) == 0 &&
+        headers[pos + name_len] == ':') {
+      size_t a = pos + name_len + 1;
+      size_t b = pos + line_len;
+      while (a < b && (headers[a] == ' ' || headers[a] == '\t'))
+        ++a;
+      while (b > a && (headers[b - 1] == ' ' || headers[b - 1] == '\t'))
+        --b;
+      out.assign(headers + a, b - a);
+      return true;
+    }
+    pos = eol + 2;
+  }
+  return false;
+}
+
+std::string lower_ascii(std::string s) {
+  for (char &c : s) {
+    if (c >= 'A' && c <= 'Z')
+      c = (char)(c - 'A' + 'a');
+  }
+  return s;
+}
+
+/* Browsers send Origin or Referer on cross-origin form/fetch POSTs. Reject a
+ * POST whose Origin/Referer is present and does not match http://<Host>.
+ * Non-browser clients (curl, install.sh) send neither and remain allowed. */
+bool same_origin_post(const char *headers, size_t len) {
+  std::string origin, referer, host;
+  const bool has_origin = header_value(headers, len, "Origin", origin);
+  const bool has_referer = header_value(headers, len, "Referer", referer);
+  (void)header_value(headers, len, "Host", host);
+  if (!has_origin && !has_referer)
+    return true;
+  std::string source;
+  if (has_origin) {
+    source = origin;
+  } else {
+    const size_t scheme = referer.find("://");
+    if (scheme == std::string::npos)
+      return false;
+    const size_t start = scheme + 3;
+    const size_t slash = referer.find('/', start);
+    source = referer.substr(0, slash == std::string::npos ? referer.size()
+                                                          : slash);
+  }
+  if (source.empty() || host.empty())
+    return false;
+  return lower_ascii(source) == lower_ascii("http://" + host);
 }
 
 /* Case-insensitive Content-Length lookup in the header block. */
@@ -1093,9 +1295,29 @@ void handle_connection(int fd) {
   if (query)
     *query = 0;
 
+  if (strcmp(method, "POST") == 0 && !same_origin_post(buf, header_end)) {
+    respond_error(fd, 403, "cross-origin request refused");
+    return;
+  }
+
+  /* Optional PIN gate for every /api/ endpoint (the HTML page itself stays
+   * readable so it can show the unlock prompt). */
+  if (strncmp(target, "/api/", 5) == 0) {
+    std::string configured_pin, supplied_pin;
+    read_settings_pin(configured_pin);
+    if (!configured_pin.empty()) {
+      (void)header_value(buf, header_end, "X-PS5Vol-Pin", supplied_pin);
+      if (supplied_pin != configured_pin) {
+        respond_error(fd, 401, "PIN required");
+        return;
+      }
+    }
+  }
+
   if (strcmp(method, "GET") == 0) {
     if (strcmp(target, "/") == 0 || strcmp(target, "/index.html") == 0) {
-      respond(fd, 200, "text/html; charset=utf-8", kPage, sizeof(kPage) - 1);
+      const std::string page = build_page();
+      respond(fd, 200, "text/html; charset=utf-8", page.data(), page.size());
     } else if (strcmp(target, "/api/config") == 0) {
       respond_config(fd);
     } else if (strcmp(target, "/api/learn") == 0) {
