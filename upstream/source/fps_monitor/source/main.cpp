@@ -9,6 +9,7 @@
 #include "net_bridge.hpp"
 #include "settings_server.hpp"
 #include "toolbox_injection.hpp"
+#include "version.hpp"
 
 #include <onion/elfldr.h>
 #include <onion/log.h>
@@ -291,7 +292,8 @@ int main() {
   if (settings_server_start() != 0)
     LOG_ERROR("ps5vol: settings server did not start");
   home_tile_start(kBootSettleSec);
-  LOG_INFO("ps5vol: started pid=%d uid=%d", (int)getpid(), (int)getuid());
+  LOG_INFO("ps5vol: started pid=%d uid=%d version=%s", (int)getpid(),
+           (int)getuid(), ps5vol::kVersion);
 
   onion::ToolboxInject injector(kShellUiMarker);
   while (true) {

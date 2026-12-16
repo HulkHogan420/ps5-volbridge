@@ -1,9 +1,12 @@
 /* LAN settings page for the PS5 volume bridge.
  *
  * Serves a small self-contained page on port 8085 and a tiny JSON/form API:
- *   GET  /             -> embedded HTML page
- *   GET  /api/config   -> current applied config + live WiiM status snapshot
- *   POST /api/config   -> form fields wiim_ip, volume_step
+ *   GET  /              -> embedded HTML page
+ *   GET  /api/config    -> current applied config + live WiiM status snapshot
+ *   POST /api/config    -> form fields wiim_ip, volume_step, controls
+ *   GET  /api/learn     -> latest raw primary-controller button state
+ *   GET  /api/logs      -> version + tails of the host/watcher/crash logs
+ *   GET  /api/discover  -> SSDP-discovered WiiM/Linkplay devices (blocking)
  *
  * Saving writes /data/ps5vol/config.ini atomically and asks the network
  * worker to reload it. There is no authentication: intended for a trusted
@@ -11,7 +14,10 @@
  */
 #include "settings_server.hpp"
 
+#include "discover.hpp"
+#include "json_util.hpp"
 #include "net_bridge.hpp"
+#include "version.hpp"
 
 #include <onion/log.h>
 
@@ -73,6 +79,14 @@ button:disabled { opacity: 0.55; cursor: default; }
 .bind-btn { margin-top: 0; padding: 12px 13px; border: 1px solid var(--line); background: #0e131a; color: var(--text); font-size: 16px; font-weight: 600; text-align: left; }
 .bind-btn:hover { border-color: #3b4a60; }
 .bind-btn.listening { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 3px rgba(79,156,249,0.18); }
+.row { display: flex; gap: 10px; margin-top: 10px; }
+.row > button { margin-top: 0; flex: 1; }
+.secondary-btn { padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #0e131a; color: var(--text); font-size: 14px; font-weight: 600; cursor: pointer; }
+.secondary-btn:hover { border-color: #3b4a60; }
+.discover-list { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.dev-btn { width: 100%; margin-top: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #0e131a; color: var(--text); font-size: 14px; font-weight: 600; text-align: left; cursor: pointer; }
+.dev-btn:hover { border-color: var(--accent); }
+.logs { margin-top: 10px; max-height: 360px; overflow: auto; padding: 12px; border-radius: 10px; border: 1px solid var(--line); background: #0e131a; color: #cfe0f5; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; white-space: pre-wrap; word-break: break-word; }
 .msg { min-height: 22px; margin-top: 10px; font-size: 14px; }
 .msg.good { color: var(--ok); }
 .msg.bad { color: var(--bad); }
@@ -94,6 +108,9 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     <h2>Settings</h2>
     <label for="wiim_ip">WiiM IP address</label>
     <input id="wiim_ip" name="wiim_ip" type="text" inputmode="decimal" placeholder="192.168.1.50" required>
+    <button type="button" id="discover_btn" class="secondary-btn">Discover WiiM on LAN</button>
+    <div id="discover_msg" class="fine">Finds WiiM/Linkplay devices on the local network.</div>
+    <div id="discover_list" class="discover-list"></div>
     <label for="volume_step">Volume step per press (1&ndash;20)</label>
     <input id="volume_step" name="volume_step" type="number" min="1" max="20" step="1" value="1" required>
     <label for="modifier_btn">Volume modifier</label>
@@ -108,6 +125,10 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     </select>
     <p class="fine">Hold the modifier and move the selected axis up or down. Double-tap the modifier with the axis centred to toggle mute.</p>
     <button id="save" type="submit">Save &amp; apply</button>
+    <div class="row">
+      <button type="button" id="test_btn" class="secondary-btn">Test connection</button>
+    </div>
+    <p class="fine">Test connection saves the current settings, then checks whether the WiiM answers.</p>
     <div id="msg" class="msg"></div>
   </form>
 
@@ -118,6 +139,16 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       <li><strong>Double-tap the modifier</strong> with the axis centred to toggle mute.</li>
     </ul>
     <p class="fine">The game still receives the modifier and axis input; the gesture is not suppressed. The native TV volume overlay follows the WiiM when the TV is linked over eARC/CEC.</p>
+  </section>
+
+  <section class="card">
+    <h2>Diagnostics</h2>
+    <p class="fine">Version <strong id="version">...</strong> &middot; logs may contain local IP addresses; share with care.</p>
+    <div class="row">
+      <button type="button" id="logs_btn" class="secondary-btn">Show logs</button>
+      <button type="button" id="logs_refresh_btn" class="secondary-btn" hidden>Refresh logs</button>
+    </div>
+    <pre id="logs" class="logs" hidden></pre>
   </section>
 
   <p class="foot">LAN-only settings page &middot; no login, keep this PS5 on a trusted network<br>PS5 Volume Bridge</p>
@@ -134,6 +165,15 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   var msgEl = document.getElementById('msg');
   var form = document.getElementById('form');
   var saveBtn = document.getElementById('save');
+  var discoverBtn = document.getElementById('discover_btn');
+  var discoverMsg = document.getElementById('discover_msg');
+  var discoverList = document.getElementById('discover_list');
+  var testBtn = document.getElementById('test_btn');
+  var versionEl = document.getElementById('version');
+  var logsBtn = document.getElementById('logs_btn');
+  var logsRefreshBtn = document.getElementById('logs_refresh_btn');
+  var logsEl = document.getElementById('logs');
+  var logsVisible = false;
   var dirty = false;
   var listening = false;
   var learnBaseline = -1;
@@ -229,6 +269,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (j) {
+      if (j.version) versionEl.textContent = j.version;
       if (!listening && (forceFields || !dirty)) {
         ipEl.value = j.wiim_ip || '';
         stepEl.value = j.volume_step || 1;
@@ -297,14 +338,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     });
   }
 
-  function markDirty() { dirty = true; showMsg(''); }
-  ipEl.addEventListener('input', markDirty);
-  stepEl.addEventListener('input', markDirty);
-  axisEl.addEventListener('change', markDirty);
-  modBtn.addEventListener('click', startLearning);
-
-  form.addEventListener('submit', function (ev) {
-    ev.preventDefault();
+  function validateForm() {
     if (listening) stopLearning(LEARN_HINT);
     var ip = ipEl.value.trim();
     var step = stepEl.value.trim();
@@ -312,36 +346,195 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     var axis = axisEl.value;
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
       showMsg('Enter an IPv4 address like 192.168.1.50.', 'bad');
-      return;
+      return null;
     }
     if (!/^\d+$/.test(step) || +step < 1 || +step > 20) {
       showMsg('Volume step must be a whole number from 1 to 20.', 'bad');
-      return;
+      return null;
     }
     if (!/^[a-z0-9]+(\+[a-z0-9]+){0,3}$/.test(modifier)) {
       showMsg('The volume modifier is not valid. Click the button and bind it again.', 'bad');
-      return;
+      return null;
     }
-    saveBtn.disabled = true;
-    showMsg('Saving...', '');
-    fetch('/api/config', {
+    return { ip: ip, step: step, modifier: modifier, axis: axis };
+  }
+
+  function saveConfig(data) {
+    return fetch('/api/config', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ wiim_ip: ip, volume_step: step, control_modifier: modifier, control_axis: axis }).toString()
+      body: new URLSearchParams({ wiim_ip: data.ip, volume_step: data.step, control_modifier: data.modifier, control_axis: data.axis }).toString()
     }).then(function (r) {
       return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }).then(function (j) {
         if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
         return j;
       });
-    }).then(function () {
-      dirty = false;
-      learnMsg.textContent = LEARN_HINT;
+    });
+  }
+
+  function applySavedUi() {
+    dirty = false;
+    learnMsg.textContent = LEARN_HINT;
+  }
+
+  function useDiscovered(dev) {
+    ipEl.value = dev.ip || '';
+    dirty = true;
+    showMsg('');
+    discoverMsg.textContent = 'Selected ' + (dev.name || 'WiiM') +
+      (dev.model ? ' (' + dev.model + ')' : '') + ' at ' + dev.ip +
+      '. Click Save & apply.';
+  }
+
+  function renderDiscovered(list) {
+    discoverList.textContent = '';
+    for (var i = 0; i < list.length; i++) {
+      (function (dev) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'dev-btn';
+        b.textContent = (dev.name || 'WiiM') +
+          (dev.model ? ' - ' + dev.model : '') + ' - ' + dev.ip;
+        b.addEventListener('click', function () { useDiscovered(dev); });
+        discoverList.appendChild(b);
+      })(list[i]);
+    }
+  }
+
+  function discoverWiiM() {
+    discoverBtn.disabled = true;
+    discoverBtn.textContent = 'Searching...';
+    discoverMsg.textContent = 'Searching the LAN for WiiM/Linkplay devices...';
+    discoverList.textContent = '';
+    fetch('/api/discover', { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (list) {
+      if (!list || !list.length) {
+        discoverMsg.textContent = 'No WiiM/Linkplay device answered. Make sure it is powered on and on the same LAN; you can still type its IP.';
+        return;
+      }
+      discoverMsg.textContent = 'Found ' + list.length + ' device' +
+        (list.length === 1 ? '' : 's') + '. Click one to fill the IP field.';
+      renderDiscovered(list);
+    }).catch(function (e) {
+      discoverMsg.textContent = 'Discovery failed: ' + e.message;
+    }).finally(function () {
+      discoverBtn.disabled = false;
+      discoverBtn.textContent = 'Discover WiiM on LAN';
+    });
+  }
+
+  function testConnection() {
+    var data = validateForm();
+    if (!data) return;
+    saveBtn.disabled = true;
+    testBtn.disabled = true;
+    showMsg('Saving and testing connection...', '');
+    saveConfig(data).then(function () {
+      applySavedUi();
+      var started = Date.now();
+      function pollTest() {
+        fetch('/api/config', { cache: 'no-store' }).then(function (r) {
+          return r.json();
+        }).then(function (j) {
+          if (j.wiim_ip === data.ip && j.synced) {
+            showMsg('Connected to ' + data.ip + ' - volume ' + j.volume + '/100.', 'good');
+            saveBtn.disabled = false;
+            testBtn.disabled = false;
+            load(true);
+            return;
+          }
+          if (Date.now() - started > 6000) {
+            showMsg('No answer from ' + data.ip + '. Check the IP and that the WiiM is on the same network.', 'bad');
+            saveBtn.disabled = false;
+            testBtn.disabled = false;
+            load(false);
+            return;
+          }
+          setTimeout(pollTest, 400);
+        }).catch(function () {
+          if (Date.now() - started > 6000) {
+            showMsg('Could not read status while testing the connection.', 'bad');
+            saveBtn.disabled = false;
+            testBtn.disabled = false;
+          } else {
+            setTimeout(pollTest, 400);
+          }
+        });
+      }
+      setTimeout(pollTest, 400);
+    }).catch(function (e) {
+      showMsg('Could not save: ' + e.message, 'bad');
+      saveBtn.disabled = false;
+      testBtn.disabled = false;
+    });
+  }
+
+  function fetchLogs() {
+    logsBtn.disabled = true;
+    logsRefreshBtn.disabled = true;
+    fetch('/api/logs', { cache: 'no-store' }).then(function (r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      var text = '== volbridge.log ==\n' + (j.host || '(empty)') +
+        '\n\n== shellui.log ==\n' + (j.watcher || '(empty)');
+      if (j.crash) text += '\n\n== crash.log ==\n' + j.crash;
+      logsEl.textContent = text;
+      logsEl.hidden = false;
+      logsRefreshBtn.hidden = false;
+      logsVisible = true;
+      logsBtn.textContent = 'Hide logs';
+    }).catch(function (e) {
+      logsEl.textContent = 'Could not load logs: ' + e.message;
+      logsEl.hidden = false;
+      logsRefreshBtn.hidden = false;
+      logsVisible = true;
+      logsBtn.textContent = 'Hide logs';
+    }).finally(function () {
+      logsBtn.disabled = false;
+      logsRefreshBtn.disabled = false;
+    });
+  }
+
+  function toggleLogs() {
+    if (logsVisible) {
+      logsVisible = false;
+      logsEl.hidden = true;
+      logsRefreshBtn.hidden = true;
+      logsBtn.textContent = 'Show logs';
+    } else {
+      fetchLogs();
+    }
+  }
+
+  function markDirty() { dirty = true; showMsg(''); }
+  ipEl.addEventListener('input', markDirty);
+  stepEl.addEventListener('input', markDirty);
+  axisEl.addEventListener('change', markDirty);
+  modBtn.addEventListener('click', startLearning);
+  discoverBtn.addEventListener('click', discoverWiiM);
+  testBtn.addEventListener('click', testConnection);
+  logsBtn.addEventListener('click', toggleLogs);
+  logsRefreshBtn.addEventListener('click', fetchLogs);
+
+  form.addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var data = validateForm();
+    if (!data) return;
+    saveBtn.disabled = true;
+    testBtn.disabled = true;
+    showMsg('Saving...', '');
+    saveConfig(data).then(function () {
+      applySavedUi();
       showMsg('Saved. Applying new settings...', 'good');
       setTimeout(function () { load(true); }, 900);
     }).catch(function (e) {
       showMsg('Could not save: ' + e.message, 'bad');
     }).finally(function () {
       saveBtn.disabled = false;
+      testBtn.disabled = false;
     });
   });
 
@@ -656,14 +849,15 @@ void respond_config(int fd) {
   read_control_settings(modifier, axis);
   const bool configured = s.wiim_ip[0] != 0;
   const bool synced = configured && s.synced;
-  char json[768];
+  char json[896];
   snprintf(json, sizeof(json),
-           "{\"wiim_ip\":\"%s\",\"volume_step\":%d,"
+           "{\"version\":\"%s\",\"wiim_ip\":\"%s\",\"volume_step\":%d,"
            "\"control_modifier\":\"%s\",\"control_axis\":\"%s\","
            "\"synced\":%s,\"volume\":%d,\"mute\":%s,\"age_ms\":%lld}",
-           configured ? s.wiim_ip : "", s.volume_step > 0 ? s.volume_step : 1,
-           modifier.c_str(), axis.c_str(), synced ? "true" : "false",
-           synced ? s.volume : -1, (synced && s.mute) ? "true" : "false",
+           ps5vol::kVersion, configured ? s.wiim_ip : "",
+           s.volume_step > 0 ? s.volume_step : 1, modifier.c_str(),
+           axis.c_str(), synced ? "true" : "false", synced ? s.volume : -1,
+           (synced && s.mute) ? "true" : "false",
            synced ? s.last_sync_age_ms : -1LL);
   respond_json(fd, 200, json);
 }
@@ -678,6 +872,67 @@ void respond_learn(int fd) {
            s.current_mask, s.chord_mask,
            (unsigned long long)s.completed_seq, s.completed_age_ms);
   respond_json(fd, 200, json);
+}
+
+/* Last kTailBytes of a file, starting at a line boundary when truncated.
+ * Missing/unreadable files read as "". */
+std::string read_tail(const char *path, size_t max_bytes) {
+  const int fd = open(path, O_RDONLY);
+  if (fd < 0)
+    return "";
+  const off_t size = lseek(fd, 0, SEEK_END);
+  if (size <= 0) {
+    close(fd);
+    return "";
+  }
+  const off_t start = size > (off_t)max_bytes ? size - (off_t)max_bytes : 0;
+  if (lseek(fd, start, SEEK_SET) < 0) {
+    close(fd);
+    return "";
+  }
+  std::string out;
+  out.resize((size_t)(size - start));
+  size_t got = 0;
+  while (got < out.size()) {
+    const ssize_t n = read(fd, &out[got], out.size() - got);
+    if (n < 0 && errno == EINTR)
+      continue;
+    if (n <= 0)
+      break;
+    got += (size_t)n;
+  }
+  close(fd);
+  out.resize(got);
+  if (start > 0) {
+    const size_t nl = out.find('\n');
+    if (nl != std::string::npos)
+      out.erase(0, nl + 1);
+  }
+  return out;
+}
+
+void respond_logs(int fd) {
+  static constexpr size_t kTail = 8192;
+  const std::string host = read_tail("/data/ps5vol/volbridge.log", kTail);
+  const std::string watcher = read_tail("/data/ps5vol/shellui.log", kTail);
+  const std::string crash = read_tail("/data/ps5vol/crash.log", kTail);
+  std::string json;
+  json.reserve(host.size() + watcher.size() + crash.size() + 256);
+  json += "{\"version\":\"";
+  json += ps5vol::json_escape(ps5vol::kVersion);
+  json += "\",\"host\":\"";
+  json += ps5vol::json_escape(host);
+  json += "\",\"watcher\":\"";
+  json += ps5vol::json_escape(watcher);
+  json += "\",\"crash\":\"";
+  json += ps5vol::json_escape(crash);
+  json += "\"}";
+  respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
+}
+
+void respond_discover(int fd) {
+  const std::string json = discover_wiim_json();
+  respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
 }
 
 void handle_post_config(int fd, const std::string &body) {
@@ -845,6 +1100,10 @@ void handle_connection(int fd) {
       respond_config(fd);
     } else if (strcmp(target, "/api/learn") == 0) {
       respond_learn(fd);
+    } else if (strcmp(target, "/api/logs") == 0) {
+      respond_logs(fd);
+    } else if (strcmp(target, "/api/discover") == 0) {
+      respond_discover(fd);
     } else {
       respond_error(fd, 404, "not found");
     }

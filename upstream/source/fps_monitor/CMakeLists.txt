@@ -52,6 +52,7 @@ target_sources(volbridge PRIVATE
 	"${D_CWD}/source/embedded.c"
 	"${D_CWD}/source/net_bridge.cpp"
 	"${D_CWD}/source/settings_server.cpp"
+	"${D_CWD}/source/discover.cpp"
 	"${D_CWD}/source/home_tile.cpp"
 	"${D_CWD}/source/volbridge_icon.c"
 )
