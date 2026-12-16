@@ -2,7 +2,7 @@
 
 Control your TV volume from a DualSense on a jailbroken PS5, with no phone, PC, or Home Assistant needed while you play.
 
-`volbridge.elf` runs in the background on the PS5, watches a controller gesture in the system UI, and sends volume/mute commands to a **WiiM Amp Pro** over your local network. In an eARC/CEC setup the WiiM is the device that actually attenuates the audio, and the TV's native volume overlay follows the WiiM's reported state.
+`volbridge.elf` runs in the background on the PS5, watches a controller gesture in the system UI, and sends volume/mute commands to a **WiiM Amp Pro** over your local network. In an eARC/CEC setup the WiiM is the device that actually attenuates the audio, and the TV's native volume overlay follows the WiiM's reported state. A small settings page on the PS5 lets you change the WiiM IP and volume step from a phone or PC without editing files.
 
 Tested on a PS5 on system software **13.60** with a **WiiM Amp Pro** on firmware `Linkplay.5.2.834734`, connected to a Hisense TV over eARC/CEC.
 
@@ -24,6 +24,24 @@ Notes:
 - Volume up/down also unmutes, matching typical TV remote behaviour.
 - The gestures are read-only. **The game still receives R3 and the right-stick movement.**
 
+## Settings page
+
+While `volbridge.elf` is running, open this from any device on the same LAN:
+
+```text
+http://<PS5-IP>:8085/
+```
+
+The page shows:
+
+- whether the WiiM is reachable, its current volume (0–100) and mute state, and how recently it synced;
+- **WiiM IP address** and **volume step (1–20)** settings;
+- a quick reminder of the controller gestures.
+
+Saving validates the IPv4 address and step, atomically writes `/data/ps5vol/config.ini`, and asks the network worker to apply the new settings immediately (no reboot or payload restart). A changed IP reconnects to the new WiiM automatically. If the WiiM is not reachable at the new address, the status card shows "Not reachable yet" while the worker keeps retrying.
+
+The page is served from the PS5 itself, has no external resources, and works offline on your LAN. There is **no login or authentication**; anyone who can reach the PS5 on port 8085 can change these two settings. Keep the PS5 on a trusted network and do not expose port 8085 to the internet.
+
 ## How it works
 
 ```text
@@ -41,6 +59,7 @@ volbridge.elf host  ──HTTPS──►  WiiM Amp Pro (https://<wiim_ip>/httpap
 
 - **Watcher:** hooks `GamePad.GetData` inside `SceShellUI` (the same read-only shortcut technique used by shell overlays), tracks the R3/stick gesture, and sends one-byte UDP events to the host. It draws nothing and does not consume or alter game input.
 - **Host:** reads `/data/ps5vol/config.ini`, listens for watcher events on loopback, syncs the WiiM's current volume/mute state every second, and sends `setPlayerCmd:vol:<n>` / `setPlayerCmd:mute:<n>`. It uses `libSceHttp` with an accept-all SSL callback because the WiiM's local certificate is self-signed.
+- **Settings server:** a small HTTP server inside the same host process listens on TCP 8085, serves the embedded settings page, returns a live status snapshot from the worker, and writes config changes atomically before requesting a live reload.
 - **No custom HUD:** the bridge does not draw on screen. In the tested eARC/CEC setup the TV shows its own volume bar when the WiiM changes volume. If your TV does not mirror WiiM volume changes, volume still works but there is no overlay.
 
 ## Requirements
@@ -69,8 +88,9 @@ volbridge.elf host  ──HTTPS──►  WiiM Amp Pro (https://<wiim_ip>/httpap
    local/breeze
    local/volbridge
    ```
-4. **Create the configuration file** on the PS5 at `/data/ps5vol/config.ini` (see [Configuration](#configuration)). The directory is created automatically after the payload's first run, or you can create it yourself.
+4. **Configure the WiiM.** Either create `/data/ps5vol/config.ini` now (see [Configuration](#configuration)), or leave it unset and enter the WiiM IP on the settings page after the first boot.
 5. **Reboot the PS5.** After reaching the home screen, wait about **two minutes**. The host deliberately waits for `SceShellUI` to settle before attaching the watcher (this avoids injecting into a still-booting system UI).
+6. **Open the settings page** from a phone or PC on the same LAN at `http://<PS5-IP>:8085/` (if you did not create `config.ini` manually, set the WiiM IP here and save).
 
 After the first successful run, files live under:
 
@@ -83,7 +103,8 @@ After the first successful run, files live under:
 
 ### Updating
 
-- **Host-only changes** (WiiM IP, volume step, host code): replace `volbridge.elf` in Payload Manager, restart the host payload, or reboot. The watcher can stay loaded.
+- **WiiM IP / volume step:** change them on the settings page. They are saved to `config.ini` and applied live without restarting or rebooting.
+- **Host-only code changes:** replace `volbridge.elf` in Payload Manager, restart the host payload, or reboot. The watcher can stay loaded.
 - **Watcher changes** (`vol_shellui.elf`, compiled into the host): reboot the PS5. `SceShellUI` keeps an injected watcher until it restarts, and a second hook on the same `GamePad.GetData` entry cannot replace it in place. Reboot clears it.
 
 ## Configuration
@@ -100,8 +121,9 @@ volume_step=1
 
 - **`wiim_ip`** (required) — IPv4 address of the WiiM. There is no built-in default. If it is missing or invalid, the host logs an error and re-reads the file every two seconds until a valid address appears.
 - **`volume_step`** (optional, default `1`) — integer from 1 to 20. `step` is accepted as an alias.
-- The file is read when the network worker starts. If it was valid and is then changed, restart the payload (or reboot) to apply the new values.
-- If the WiiM's LAN address changes, update `wiim_ip` and restart the payload. A DHCP reservation for the WiiM is recommended.
+- Changes saved through the settings page are written atomically and applied by the network worker immediately (a changed IP reconnects to the new address).
+- If you edit `config.ini` manually while the payload is already running with a valid config, restart the payload (or reboot) to apply the change. The settings page avoids that.
+- If the WiiM's LAN address changes, update `wiim_ip` on the settings page — no restart is required. A DHCP reservation for the WiiM is still recommended.
 
 ## Building
 
@@ -144,7 +166,8 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 
 - `upstream/source/fps_monitor/shellui/vol_watcher.hpp` — pure R3/stick gesture logic (host-testable).
 - `upstream/source/fps_monitor/shellui/main.cpp` — ShellUI bootstrap, `GamePad.GetData` hook, UDP sender.
-- `upstream/source/fps_monitor/source/net_bridge.cpp` — config parser, WiiM HTTPS worker, loopback UDP listener.
+- `upstream/source/fps_monitor/source/net_bridge.cpp` — config parser/reload, WiiM HTTPS worker, loopback UDP listener, status snapshot.
+- `upstream/source/fps_monitor/source/settings_server.cpp` — embedded settings page, JSON/form API and config writer on port 8085.
 - `upstream/source/fps_monitor/source/main.cpp` — host lifecycle and watcher injection/watchdog.
 - `upstream/source/` — the OnionHEN/fps-monitor-panel support libraries kept from upstream (injection, detours, Mono helpers, etc.). Many upstream FPS/overlay files remain in the tree but are not built into `volbridge.elf`.
 
@@ -163,6 +186,7 @@ A healthy start looks like:
 ```text
 ps5vol: started pid=... uid=1
 ps5vol-net: WiiM at 192.168.1.50, volume_step=1
+ps5vol-web: settings page on http://<PS5-IP>:8085/
 ps5vol-net: listening on UDP 39032
 ps5vol-net: HTTP ready for 192.168.1.50 (volume_step=1)
 ps5vol-net: initial state vol=25 mute=0 (... ms)
@@ -181,13 +205,15 @@ ps5vol-ui: watcher online pid=... port=39032
 | --- | --- |
 | No volume changes right after boot | Wait ~2 minutes; the host waits for `SceShellUI` to settle. Check both logs. |
 | No volume changes at all | Is `wiim_ip` set correctly? Can the PS5 reach the WiiM? Does `volbridge.log` show `initial state` and `watcher online`? |
-| `no valid wiim_ip` in log | Create `/data/ps5vol/config.ini` with `wiim_ip=<address>`. The worker retries every 2 seconds. |
+| `no valid wiim_ip` in log | Open `http://<PS5-IP>:8085/` and save the WiiM IP, or create `/data/ps5vol/config.ini` with `wiim_ip=<address>`. The worker retries every 2 seconds. |
+| Settings page does not open | Check the PS5 is online; use `http://<PS5-IP>:8085/` (HTTP, port 8085). Look for `ps5vol-web: settings page` or bind warnings in `volbridge.log`; make sure port 8085 is not blocked or used by another service. |
+| Saved settings show "Not reachable yet" | The IP is valid but the PS5 cannot reach the WiiM there. Check the address, VLAN/firewall isolation, and WiiM power. |
 | Log shows events, but volume does not change | Check `ps5vol-net` warnings for HTTP/SSL errors; confirm the WiiM API is reachable over HTTPS from the LAN. |
 | Mute does not trigger | Double-tap R3 quickly with the stick centred. A tilted tap is treated as a volume gesture and does not count; a triple tap does not mute. |
 | Volume changes but no TV overlay | The TV only shows its overlay if it mirrors WiiM volume changes over CEC/eARC. The PS5 does not draw an overlay. |
 | Game reacts to the gesture | R3 and stick input still reach the game. Avoid games that bind R3 heavily, or try a different control design. |
 | Watcher won't update | Reboot the PS5 to clear the old `SceShellUI` hook. |
-| WiiM IP changed | Update `wiim_ip` in `config.ini`, then restart the payload or reboot. |
+| WiiM IP changed | Update `wiim_ip` on the settings page and save; the worker reconnects automatically. If edited by hand, restart the payload. |
 
 ## Limitations
 
@@ -196,6 +222,7 @@ ps5vol-ui: watcher online pid=... port=39032
 - The WiiM's local certificate is self-signed, so the host accepts any certificate for the configured IP. This is intended for a trusted local LAN only. Do not expose the WiiM or PS5 to an untrusted network.
 - Input pass-through is intentional: the game still sees R3 and right-stick movement. Fully suppressing the gesture would require a more invasive input hook.
 - The WiiM local HTTP API is community-documented and unofficial; firmware changes could alter it.
+- The settings page on port 8085 has no authentication and uses plain HTTP. It exposes only the WiiM IP and volume step settings (plus read-only WiiM volume/mute status), but anyone on your LAN who can reach the PS5 can change them. Do not port-forward it.
 - No on-screen HUD is drawn by this project.
 
 ## Credits, AI disclosure, and license

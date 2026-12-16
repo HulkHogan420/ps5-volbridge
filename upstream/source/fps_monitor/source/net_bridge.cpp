@@ -27,6 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdio>
@@ -80,6 +81,14 @@ void log_throttled(int64_t now, const char *fmt, ...) {
   LOG_WARN("ps5vol-net: %s", buf);
 }
 
+struct Config {
+  char ip[64] = {};
+  int step = kDefaultVolumeStep;
+};
+
+Config g_cfg;
+bool g_cfg_valid = false;
+
 int g_net_mem = -1;
 int g_ssl_ctx = -1;
 int g_http_ctx = -1;
@@ -93,8 +102,41 @@ int64_t g_last_sync_ms = 0;
 int64_t g_last_attempt_ms = 0;
 bool g_synced = false;
 
-char g_wiim_ip[64] = {};
-int g_volume_step = kDefaultVolumeStep;
+/* Snapshot read by the settings web server. */
+pthread_mutex_t g_snapshot_mu = PTHREAD_MUTEX_INITIALIZER;
+NetBridgeState g_snapshot {};
+int64_t g_snapshot_sync_ms = 0;
+std::atomic_bool g_reload_requested{false};
+
+void publish_state() {
+  NetBridgeState next {};
+  snprintf(next.wiim_ip, sizeof(next.wiim_ip), "%s", g_cfg.ip);
+  next.volume_step = g_cfg.step;
+  next.volume = g_vol;
+  next.mute = g_mute;
+  next.synced = g_synced;
+  pthread_mutex_lock(&g_snapshot_mu);
+  g_snapshot = next;
+  g_snapshot_sync_ms = g_last_sync_ms;
+  pthread_mutex_unlock(&g_snapshot_mu);
+}
+
+void http_reset();
+
+void apply_config(const Config &next) {
+  const bool ip_changed = !g_cfg_valid || strcmp(g_cfg.ip, next.ip) != 0;
+  g_cfg = next;
+  g_cfg_valid = true;
+  if (ip_changed) {
+    http_reset();
+    g_synced = false;
+    g_vol = -1;
+    g_mute = -1;
+    g_last_sync_ms = 0;
+    g_last_attempt_ms = 0;
+  }
+  publish_state();
+}
 
 char *trim(char *s) {
   while (*s == ' ' || *s == '\t')
@@ -106,12 +148,21 @@ char *trim(char *s) {
   return s;
 }
 
-/* Reads wiim_ip and volume_step from config.ini. Returns true only when a
- * syntactically valid IPv4 address was found. The file is read once at
- * worker start; changing it requires restarting the payload. */
-bool load_config() {
-  g_wiim_ip[0] = 0;
-  g_volume_step = kDefaultVolumeStep;
+bool valid_wiim_ip(const char *text) {
+  in_addr addr {};
+  if (inet_pton(AF_INET, text, &addr) != 1)
+    return false;
+  const uint32_t h = ntohl(addr.s_addr);
+  if (h == 0 || (h >> 24) == 127 || (h >> 28) == 0xE || h == 0xFFFFFFFFu)
+    return false;
+  return true;
+}
+
+/* Reads wiim_ip and volume_step from config.ini into out. Does not touch the
+ * active configuration; returns false when no valid IPv4 address is found. */
+bool read_config(Config &out) {
+  out.ip[0] = 0;
+  out.step = kDefaultVolumeStep;
 
   const int fd = open(kConfigPath, O_RDONLY);
   if (fd < 0)
@@ -136,18 +187,17 @@ bool load_config() {
     char *key = trim(text);
     char *value = trim(eq + 1);
     if (strcmp(key, "wiim_ip") == 0) {
-      snprintf(g_wiim_ip, sizeof(g_wiim_ip), "%s", value);
+      snprintf(out.ip, sizeof(out.ip), "%s", value);
     } else if (strcmp(key, "volume_step") == 0 || strcmp(key, "step") == 0) {
       char *end = nullptr;
       const long step = strtol(value, &end, 10);
       if (end != value && *trim(end) == 0 && step >= 1 && step <= 20)
-        g_volume_step = (int)step;
+        out.step = (int)step;
     }
   }
 
-  in_addr addr {};
-  if (inet_pton(AF_INET, g_wiim_ip, &addr) != 1) {
-    g_wiim_ip[0] = 0;
+  if (!valid_wiim_ip(out.ip)) {
+    out.ip[0] = 0;
     return false;
   }
   return true;
@@ -174,6 +224,9 @@ void http_reset() {
 
 bool http_open() {
   int rc;
+
+  if (!g_cfg_valid)
+    return false;
 
   if (!g_inited) {
     if ((rc = sceNetInit()) != 0) {
@@ -216,7 +269,7 @@ bool http_open() {
   }
   char status_url[192];
   snprintf(status_url, sizeof(status_url),
-           "https://%s/httpapi.asp?command=getPlayerStatus", g_wiim_ip);
+           "https://%s/httpapi.asp?command=getPlayerStatus", g_cfg.ip);
   if ((g_conn = sceHttpCreateConnectionWithURL(g_tmpl, status_url, 0)) < 0) {
     log_throttled(monotonic_ms(), "sceHttpCreateConnectionWithURL rc=%d (0x%x)",
                   g_conn, (unsigned)g_conn);
@@ -224,8 +277,7 @@ bool http_open() {
     http_reset();
     return false;
   }
-  LOG_INFO("ps5vol-net: HTTP ready for %s (volume_step=%d)", g_wiim_ip,
-           g_volume_step);
+  LOG_INFO("ps5vol-net: HTTP ready for %s (volume_step=%d)", g_cfg.ip, g_cfg.step);
   return true;
 }
 
@@ -238,7 +290,7 @@ bool do_get(const char *command, char *body, size_t body_size, long *out_ms) {
   struct timespec t0 {}, t1 {};
   const int64_t now = monotonic_ms();
 
-  snprintf(url, sizeof(url), "https://%s/httpapi.asp?command=%s", g_wiim_ip,
+  snprintf(url, sizeof(url), "https://%s/httpapi.asp?command=%s", g_cfg.ip,
            command);
   req = sceHttpCreateRequestWithURL(g_conn, 0, url, 0);
   if (req < 0) {
@@ -377,7 +429,7 @@ void process_event(char event, int64_t now) {
     g_mute = 0;
   }
   const int old_vol = g_vol;
-  int target = g_vol + (event == 'U' ? g_volume_step : -g_volume_step);
+  int target = g_vol + (event == 'U' ? g_cfg.step : -g_cfg.step);
   if (target < 0)
     target = 0;
   if (target > 100)
@@ -409,16 +461,18 @@ int open_udp() {
 
 void *net_worker(void *) {
   bool warned_config = false;
-  while (!load_config()) {
+  Config initial;
+  while (!read_config(initial)) {
     if (!warned_config) {
-      LOG_ERROR("ps5vol-net: no valid wiim_ip in %s; create the file, then "
-                "restart this payload",
+      LOG_ERROR("ps5vol-net: no valid wiim_ip in %s; create the file or use "
+                "the settings page at http://<PS5-IP>:8085/",
                 kConfigPath);
       warned_config = true;
     }
     sleep(2);
   }
-  LOG_INFO("ps5vol-net: WiiM at %s, volume_step=%d", g_wiim_ip, g_volume_step);
+  apply_config(initial);
+  LOG_INFO("ps5vol-net: WiiM at %s, volume_step=%d", g_cfg.ip, g_cfg.step);
 
   int udp = -1;
   while (udp < 0) {
@@ -434,10 +488,28 @@ void *net_worker(void *) {
   (void)http_open(); /* failures are retried by the loop below */
 
   for (;;) {
+    if (g_reload_requested.exchange(false)) {
+      Config next;
+      if (read_config(next)) {
+        const bool changed = !g_cfg_valid || strcmp(g_cfg.ip, next.ip) != 0 ||
+                             g_cfg.step != next.step;
+        if (changed) {
+          const bool ip_changed = strcmp(g_cfg.ip, next.ip) != 0;
+          apply_config(next);
+          LOG_INFO("ps5vol-net: reloaded config: WiiM at %s, volume_step=%d%s",
+                   g_cfg.ip, g_cfg.step, ip_changed ? " (reconnecting)" : "");
+        }
+      } else {
+        LOG_WARN("ps5vol-net: config reload rejected (invalid wiim_ip); "
+                 "keeping previous configuration");
+      }
+      publish_state();
+    }
+
     struct pollfd pfd {};
     pfd.fd = udp;
     pfd.events = POLLIN;
-    const int pr = poll(&pfd, 1, 1000);
+    const int pr = poll(&pfd, 1, 200);
     int64_t now = monotonic_ms();
     if (pr > 0 && (pfd.revents & POLLIN)) {
       char buf[16];
@@ -445,7 +517,7 @@ void *net_worker(void *) {
       if (n > 0) {
         for (ssize_t i = 0; i < n; ++i)
           process_event(buf[i], monotonic_ms());
-        continue; /* idle sync can wait for the next loop */
+        publish_state();
       }
     }
 
@@ -457,6 +529,7 @@ void *net_worker(void *) {
           g_synced = false;
         }
       }
+      publish_state();
     } else if (!g_synced && now - g_last_attempt_ms >= kSyncMaxAgeMs) {
       if (g_conn || http_open()) {
         if (!sync_status(now)) {
@@ -464,6 +537,7 @@ void *net_worker(void *) {
           g_synced = false;
         }
       }
+      publish_state();
     }
   }
 }
@@ -479,4 +553,20 @@ int net_bridge_start(void) {
   }
   pthread_detach(thread);
   return 0;
+}
+
+void net_bridge_get_state(NetBridgeState *out) {
+  if (!out)
+    return;
+  pthread_mutex_lock(&g_snapshot_mu);
+  NetBridgeState state = g_snapshot;
+  const int64_t sync_ms = g_snapshot_sync_ms;
+  pthread_mutex_unlock(&g_snapshot_mu);
+  state.last_sync_age_ms =
+      (state.synced && sync_ms > 0) ? (long long)(monotonic_ms() - sync_ms) : -1;
+  *out = state;
+}
+
+void net_bridge_request_reload(void) {
+  g_reload_requested.store(true);
 }

@@ -6,6 +6,7 @@
  * LightningMods, GPL-3.0-or-later).
  */
 #include "net_bridge.hpp"
+#include "settings_server.hpp"
 #include "toolbox_injection.hpp"
 
 #include <onion/elfldr.h>
@@ -254,6 +255,8 @@ int main() {
 
   if (net_bridge_start() != 0)
     LOG_ERROR("ps5vol: network worker did not start");
+  if (settings_server_start() != 0)
+    LOG_ERROR("ps5vol: settings server did not start");
   LOG_INFO("ps5vol: started pid=%d uid=%d", (int)getpid(), (int)getuid());
 
   onion::ToolboxInject injector(kShellUiMarker);

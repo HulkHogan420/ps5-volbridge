@@ -50,6 +50,7 @@ target_sources(volbridge PRIVATE
 	"${D_CWD}/source/main.cpp"
 	"${D_CWD}/source/embedded.c"
 	"${D_CWD}/source/net_bridge.cpp"
+	"${D_CWD}/source/settings_server.cpp"
 )
 set_source_files_properties("${D_CWD}/source/embedded.c"
 	PROPERTIES OBJECT_DEPENDS "${_vol_shellui_elf}")
