@@ -68,5 +68,8 @@ cd "${ROOT}"
 node tests/check_page_js.js
 node tests/page_behavior_test.js
 python3 tests/install_test.py
+python3 tools/extract_release_notes.py v1.6.1 CHANGELOG.md \
+  "${TMP_DIR}/title.txt" "${TMP_DIR}/notes.md"
+grep -q "^# PS5 Volume Bridge v1.6.1" "${TMP_DIR}/notes.md"
 
 echo "all host tests passed"

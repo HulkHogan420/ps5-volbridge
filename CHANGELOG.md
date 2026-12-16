@@ -1,104 +1,176 @@
 # Changelog
 
-## v1.6.1
+Release notes are written for users first: a short title, a one-sentence
+summary, sections grouped by area, and a short Notes section. GitHub Releases
+use the matching `## vX.Y.Z` section from this file as the release body and
+title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
-- Unified config.ini parsing/reading in shared host-testable
-  `config_util.hpp` for the settings server, network worker and ShellUI
-  watcher; all now accept the same 16 KiB limit instead of the worker/watcher
-  truncating at 2 KiB when comments/unknown keys grow the file.
-- Config reads now distinguish missing/error/oversized files; saves refuse to
-  overwrite an unreadable or oversized config instead of dropping unknown keys
-  or the PIN, and the settings status reads one config snapshot per request.
-- Fixed Test connection reporting success from a stale response after changing
-  only `wiim_scheme` (compares applied scheme as well as IP/sync).
-- Hardened HTTP parsing: duplicate `Host`, `Content-Length`, `Origin`,
-  `Referer`, `Sec-Fetch-Site` and PIN headers are rejected; embedded NULs in
-  IPs/steps are rejected; volume step parsing is strict digits only.
-- Saved config writes now fsync the directory after rename; `/data/ps5vol` is
-  created/chmodded to `0755` (the config file itself stays `0600`), avoiding
-  access() failures for payload processes with a different real uid.
-- Clarified `sceHttpCreateTemplate` auto-proxy argument usage and updated
+## v1.6.1 — Config fixes and request hardening
+
+A reliability release focused on safe config handling, stricter request
+validation, and cleaner diagnostics.
+
+### Settings page
+- Config saves now keep comments, blank lines and unknown keys even when the
+  file grows beyond 2 KiB. Saving refuses to overwrite a config that is
+  unreadable or too large instead of dropping unknown settings or the PIN.
+- **Test connection** now waits for the newly saved connection protocol
+  (`https`/`http`) before reporting success, avoiding a stale "Connected"
+  result after switching protocols on the same IP.
+- Malformed requests are rejected cleanly: duplicate `Host`,
+  `Content-Length`, `Origin`, `Referer`, `Sec-Fetch-Site` and PIN headers,
+  embedded NUL characters, and non-numeric volume steps.
+
+### Reliability
+- The settings server, network worker and ShellUI watcher now share one
+  16 KiB config reader/parser instead of the worker and watcher truncating at
+  2 KiB.
+- Config writes fsync both the file and its directory. `/data/ps5vol` uses
+  mode `0755` (the config itself stays `0600`) so payload file checks work
+  reliably across real/effective UIDs.
+- Diagnostics read one consistent config snapshot per status request.
+
+### Developer notes
+- `tests/` now covers large configs, read-status handling, duplicate headers,
+  NUL input and oversized-config protection.
+- CI tags now verify a matching entry in this changelog.
+- Clarified the `sceHttpCreateTemplate` auto-proxy argument and updated
   networking/home-tile comments.
-- CI tags now verify a matching `CHANGELOG.md` entry; added tests for >2 KiB
-  configs, read-status handling, duplicate headers, NUL input and oversized
-  config safeguards.
 
-## v1.6.0
+### Notes
+- Reboot the PS5 to load the updated embedded watcher parser; the running host
+  and settings page updates take effect immediately after reinstalling.
 
-- Fixed concurrent settings saves racing on a fixed temp path and losing
-  read-modify-write changes; config saves are serialized, use a unique temp
-  file, and `fsync` before rename.
-- Settings config saving now preserves comments, blank lines and unknown keys
-  instead of rewriting the whole file.
-- Added a 5-second total HTTP request deadline (HTTP 408) so slow/incomplete
-  clients cannot hold the four settings-server slots indefinitely.
-- Tightened IPv4 validation: reject `0.0.0.0/8`, link-local `169.254.0.0/16`
-  and reserved `240.0.0.0/4` in both WiiM config and discovery.
-- Installer release downloads now fail closed when `SHA256SUMS` or a SHA-256
-  tool is missing or mismatched; added explicit `--allow-unverified`.
-- Moved ShellUI watcher config polling to a background thread and synchronized
-  hook/pad state with mutexes and a generation counter (no filesystem I/O on
-  the GamePad hook thread).
-- Added async-signal-safe crash logging, process-name verification for the host
-  duplicate-instance marker, per-message network log throttling, timeout-setup
-  logging, and shared raw button mask with the controller table.
-- Added plain-HTTP WiiM support via `wiim_scheme=https|http` (config + settings
-  page protocol selector; the HTTPS WiiM Amp Pro path remains the tested one).
-- Diagnostics now show watcher PID/injection failures, tile error text, last
-  controller event and last WiiM worker error/age, with status also exposed by
-  `/api/config`.
-- Discovery: numeric/hex XML entity decoding, tags with attributes/namespaces,
-  strict HTTP status parsing, and extracted host-testable parsing helpers.
+## v1.6.0 — Hardening, diagnostics and plain HTTP support
+
+A broad reliability and security update with better diagnostics and an option
+for Linkplay devices that only expose plain HTTP.
+
+### Settings page
+- Added **Vol − / Vol + / Mute** quick test buttons that send the same commands
+  as the controller.
+- Diagnostics now show watcher online/PID/injection failures, Media-tile
+  status and error text, the last controller event, and the last WiiM error
+  with its age.
+- Added PIN protection state display, a 10-second press-to-bind timeout, and
+  a clear message when the watcher is offline.
+- D-pad up/down can no longer be chosen as the modifier while the volume axis
+  is D-pad.
+- Added a **WiiM connection protocol** selector (`https` default, or `http`).
+
+### Reliability
+- Config saves are serialized, use a unique temp file, preserve comments and
+  unknown keys, and are written with mode `0600`.
+- Requests have a 5-second total deadline (HTTP 408), so incomplete/slow
+  clients cannot hold the four settings-server slots.
+- Earlier watcher/host improvements are preserved: the watcher polls config on
+  a background thread with synchronized hook state, crash logging is
+  async-signal-safe, and the duplicate-instance marker checks the process name.
+- Discovery parses numeric/hex XML entities and tags with attributes, and uses
+  strict HTTP status parsing.
+
+### Fixed
+- IPv4 validation now rejects `0.0.0.0/8`, link-local `169.254.0.0/16` and
+  reserved `240.0.0.0/4` in both WiiM config and discovery.
+- Installer downloads now fail closed when `SHA256SUMS` or a SHA-256 tool is
+  missing or mismatched; use `--allow-unverified` only for old/custom releases.
+
+### Developer notes
+- Added host-compiled settings-server HTTP integration tests, browserless
+  settings-page behavior tests, config/discovery helper tests, release
+  checksum mock tests, clang-format checks and SPDX headers.
 - Removed the legacy Media-tab tile opt-out/toggle code; the tile is strictly
   automatic/restored at payload start.
-- Tests/CI: added config/discovery helper tests, a host-compiled
-  `settings_server` HTTP integration suite (routing, Host/PIN/CSRF, slowloris
-  deadline, throttle, concurrent saves), browserless settings-page JS behavior
-  tests, release checksum mock tests, clang-format config/check, SPDX headers,
-  updated pinned Actions and Node.js setup.
 
-## v1.5.0
+### Notes
+- Reboot when convenient to load the updated embedded watcher (background
+  config polling). Plain-HTTP WiiM support is implemented but only the HTTPS
+  WiiM Amp Pro path has been verified on hardware.
 
-- Fixed the WiiM HTTP worker never reopening its connection after an HTTP/TLS
-  error, WiiM outage, or `wiim_ip` change (the `g_conn == -1` truthiness bug);
-  reconnect and IP-change recovery now work without restarting the payload.
-- Added 2 s `libSceHttp` resolve/connect/send/receive timeouts and cleaned up
-  partial network initialization so a dead WiiM cannot wedge the worker.
-- Bounded UPnP discovery total time, restricted description fetches to LAN IPv4
-  addresses, added a 4 s result cache/serialization, and sent the correct Host
-  header for non-80 ports.
-- Added watcher online/offline and Media-tile status to Diagnostics, a 10 s
-  press-to-bind timeout, and a clear message when the watcher is offline.
-- Added quick **Vol − / Vol + / Mute** test buttons backed by `POST /api/volume`.
-- Added PIN protection state display, restored the previous PIN on non-401
-  unlock errors, and rejected D-pad up/down modifiers with the D-pad axis.
-- Hardened the settings server: Host allow-list (IPv4/localhost), per-source-IP
-  wrong-PIN throttling (5 failures -> 15 s HTTP 429), strict
-  `Content-Length`/HTTP-version parsing, `Sec-Fetch-Site` rejection, and
-  `X-Frame-Options`/`Referrer-Policy`/`Content-Security-Policy` headers.
-- Saved `config.ini` with mode `0600` because it can contain the settings PIN.
-- Installer: `--file` no longer requires `curl`; Python engine errors are
+## v1.5.0 — Reconnect fix and settings polish
+
+Fixes automatic WiiM recovery and makes the settings page much easier to
+diagnose and test.
+
+### Fixed
+- The WiiM worker now reopens its HTTP connection after an HTTP/TLS error,
+  WiiM outage, or `wiim_ip` change, and reconnects automatically without
+  restarting the payload.
+- Added 2-second `libSceHttp` resolve/connect/send/receive timeouts and cleaned
+  up partial network initialization.
+
+### Settings page
+- Diagnostics show watcher online/offline state and Media-tile status.
+- Press-to-bind capture times out after 10 seconds and warns when the watcher
+  is offline.
+- Added **Vol − / Vol + / Mute** quick test buttons, PIN protection state, and
+  D-pad/modifier conflict validation.
+- Restored the previous PIN on non-401 unlock errors.
+
+### Security
+- Added a Host allow-list (IPv4/localhost), per-source-IP wrong-PIN throttling
+  (5 failures → 15 s HTTP 429), `Sec-Fetch-Site` rejection, stricter
+  `Content-Length`/HTTP-version parsing, and frame/CSP/referrer headers.
+- `config.ini` is saved with mode `0600` because it can contain the PIN.
+
+### Discovery and installer
+- Discovery is bounded in total time, restricted to LAN IPv4 addresses, cached
+  for 4 seconds, and sends the correct Host header for non-80 ports.
+- `install.sh --file` no longer requires `curl`; Python engine errors are
   reported cleanly on timeouts/OS errors.
-- Tests/CI: extracted host-testable `settings_util.hpp` and added tests for
-  settings validation/security helpers, tile planning and JSON escaping;
-  added Node syntax check for the embedded page JS, mock-engine installer
+
+### Developer notes
+- Split out host-testable settings helpers, added tile-planning/JSON/config
+  tests, a Node syntax check for the embedded page JS, mock-engine installer
   tests, `./test.sh`, shellcheck in CI, pinned GitHub Actions and Dependabot.
-- Docs: added this changelog, updated README/COMPATIBILITY for v1.5.0, and
-  clarified that the Media-tab tile is automatic with no settings-page toggle.
 
-## v1.4.0
+### Notes
+- Reboot to load the embedded watcher's background config polling and shared
+  button table changes.
 
-- Optional settings PIN (`X-PS5Vol-Pin`) and same-origin `Origin`/`Referer`
-  POST validation.
-- `install.sh --uninstall` and local-engine proxy bypass.
-- Shared controller button table across watcher, settings server and generated
-  page JavaScript.
-- CI version/tag check and tag-driven GitHub Release publishing.
+## v1.4.0 — Settings PIN and release workflow
 
-## v1.3.0
+Adds optional protection for the settings API and automates releases.
 
-- Settings-page diagnostics and logs.
-- SSDP/UPnP discovery for WiiM/Linkplay devices.
-- CI Docker build, checksums and release artifacts.
-- One-command `install.sh` installer using the ps5upload engine/Payload
-  Manager.
+### Settings page
+- Optional settings PIN (`X-PS5Vol-Pin`) with an unlock card, set/change/clear
+  controls, and a readable HTML page while locked.
+- Same-origin `Origin`/`Referer` checks on POST requests; cross-origin browser
+  posts are refused while curl/installer clients without those headers remain
+  allowed.
+
+### Installer and release tooling
+- Added `install.sh --uninstall` to remove `local/volbridge` from autoload and
+  delete the stored payload from Payload Manager.
+- Installer calls to the local ps5upload engine bypass environment proxies.
+- CI verifies `version.hpp` against tags and publishes GitHub Releases from
+  `v*` tags with `volbridge.elf` and a host-only `SHA256SUMS`.
+
+### Developer notes
+- Shared controller button table across the watcher, settings server and
+  generated page JavaScript, with a host test.
+
+## v1.3.0 — Diagnostics, discovery and installer
+
+Onboarding, diagnostics and project-infrastructure release.
+
+### Settings page
+- **Discover WiiM on LAN**: SSDP/UPnP discovery lists Linkplay/WiiM devices
+  with their name, model and IP; click a result to fill the WiiM IP field.
+- **Test connection**: saves the current settings, then checks whether the
+  WiiM answers and reports the result.
+- **Diagnostics** card: installed version and **Show logs** / **Refresh logs**
+  for the last 8 KiB of `volbridge.log`, `shellui.log` and `crash.log`.
+
+### Documentation and tooling
+- `COMPATIBILITY.md` records tested and untested hardware/features.
+- GitHub Actions builds the payload with the pinned Docker builder, creates
+  checksums and uploads artifacts.
+- One-command `install.sh --host <PS5_IP>` downloads the release with checksum
+  verification, uploads it into Payload Manager and updates the autoload list
+  without disturbing existing entries.
+- Added host controller-logic tests in `tests/pad_test.cpp`.
+
+### Notes
+- Controls, Media-tab tile and ready notification are unchanged from v1.2.0.
+- Tested on PS5 system software 13.60 with a WiiM Amp Pro. License: GPL-3.0.

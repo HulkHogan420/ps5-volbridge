@@ -238,7 +238,7 @@ Only `out/volbridge.elf` needs to be copied to the PS5.
 
 **Host tests:** `./test.sh` runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `config_util_test`, `discover_util_test`, `home_tile_plan_test`, `json_util_test`), the host compiled `settings_server` HTTP integration test, compile-checks the discovery helper, checks the embedded settings-page JavaScript syntax and behavior with Node, and runs the mock-engine installer tests (`tests/install_test.py`, including release checksum paths). Requirements: `g++`, `python3`, and `node`.
 
-**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `version.hpp` matches the tag (for example tag `v1.6.1` must have `kVersion = "1.6.1"`) and that `CHANGELOG.md` has an entry for the tag. It runs `clang-format --dry-run --Werror` on the project C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
+**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `version.hpp` matches the tag (for example tag `v1.6.1` must have `kVersion = "1.6.1"`) and that `CHANGELOG.md` has an entry for the tag. It runs `clang-format --dry-run --Werror` on the project C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). The release title and body come from the matching `CHANGELOG.md` section (see [`RELEASE_NOTES_TEMPLATE.md`](RELEASE_NOTES_TEMPLATE.md)). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
 
 ### Manual build
 
@@ -281,7 +281,9 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 - `tests/check_page_js.js` / `tests/page_behavior_test.js` — Node syntax check and browserless DOM behavior test for the embedded settings page JavaScript.
 - `tests/install_test.py` — mock ps5upload-engine tests for install/uninstall/proxy bypass/release checksum paths.
 - `config.example.ini` — annotated example configuration, including optional `settings_pin`.
-- `CHANGELOG.md` — release notes summary.
+- `CHANGELOG.md` — user-facing release notes; GitHub Releases use the matching section.
+- `RELEASE_NOTES_TEMPLATE.md` — guide and template for future changelog/release-note entries.
+- `tools/extract_release_notes.py` — extracts a release title/body from `CHANGELOG.md` for CI.
 - `COMPATIBILITY.md` — tested/untested hardware and feature matrix.
 - `upstream/source/` — the OnionHEN/fps-monitor-panel support libraries kept from upstream (injection, detours, Mono helpers, etc.). Many upstream FPS/overlay files remain in the tree but are not built into `volbridge.elf`.
 
