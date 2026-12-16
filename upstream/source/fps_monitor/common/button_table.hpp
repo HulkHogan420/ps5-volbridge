@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 /* Shared controller button table and modifier-chord helpers.
  *
  * Single source of truth for the watcher, the settings server and the
@@ -67,20 +68,19 @@ inline constexpr uint32_t kSupportedMask =
 
 inline int find_button_index(const std::string &id) {
   for (size_t i = 0; i < kButtonCount; ++i) {
-    if (id == kButtons[i].id)
-      return static_cast<int>(i);
+    if (id == kButtons[i].id) return static_cast<int>(i);
   }
   return -1;
 }
 
 inline std::string trim_button_text(const std::string &in) {
   size_t a = 0;
-  while (a < in.size() && (in[a] == ' ' || in[a] == '\t' || in[a] == '\r' ||
-                           in[a] == '\n'))
+  while (a < in.size() &&
+         (in[a] == ' ' || in[a] == '\t' || in[a] == '\r' || in[a] == '\n'))
     ++a;
   size_t b = in.size();
-  while (b > a && (in[b - 1] == ' ' || in[b - 1] == '\t' ||
-                   in[b - 1] == '\r' || in[b - 1] == '\n'))
+  while (b > a && (in[b - 1] == ' ' || in[b - 1] == '\t' || in[b - 1] == '\r' ||
+                   in[b - 1] == '\n'))
     --b;
   return in.substr(a, b - a);
 }
@@ -94,40 +94,33 @@ inline std::string canonical_modifier(const std::string &raw) {
     s = "l1+r1";
   else if (s == "touch_pad")
     s = "touchpad";
-  if (s.empty())
-    return "";
+  if (s.empty()) return "";
 
   uint32_t mask = 0;
   int count = 0;
   size_t pos = 0;
   while (pos <= s.size()) {
     size_t plus = s.find('+', pos);
-    if (plus == std::string::npos)
-      plus = s.size();
+    if (plus == std::string::npos) plus = s.size();
     const std::string token = trim_button_text(s.substr(pos, plus - pos));
     if (!token.empty()) {
       const int idx = find_button_index(token);
-      if (idx < 0)
-        return "";
+      if (idx < 0) return "";
       const uint32_t bit = kButtons[idx].bit;
       if ((mask & bit) == 0) {
         mask |= bit;
-        if (++count > 4)
-          return "";
+        if (++count > 4) return "";
       }
     }
-    if (plus == s.size())
-      break;
+    if (plus == s.size()) break;
     pos = plus + 1;
   }
-  if (mask == 0)
-    return "";
+  if (mask == 0) return "";
 
   std::string out;
   for (size_t i = 0; i < kButtonCount; ++i) {
     if (mask & kButtons[i].bit) {
-      if (!out.empty())
-        out += "+";
+      if (!out.empty()) out += "+";
       out += kButtons[i].id;
     }
   }
@@ -138,21 +131,16 @@ inline std::string canonical_modifier(const std::string &raw) {
  * (pressing the modifier itself tilts that axis). */
 inline bool modifier_conflicts_with_axis(const std::string &raw_modifier,
                                          const std::string &axis) {
-  if (axis != "dpad")
-    return false;
+  if (axis != "dpad") return false;
   const std::string canon = canonical_modifier(raw_modifier);
-  if (canon.empty())
-    return false;
+  if (canon.empty()) return false;
   size_t pos = 0;
   while (pos <= canon.size()) {
     size_t plus = canon.find('+', pos);
-    if (plus == std::string::npos)
-      plus = canon.size();
+    if (plus == std::string::npos) plus = canon.size();
     const std::string token = canon.substr(pos, plus - pos);
-    if (token == "up" || token == "down")
-      return true;
-    if (plus == canon.size())
-      break;
+    if (token == "up" || token == "down") return true;
+    if (plus == canon.size()) break;
     pos = plus + 1;
   }
   return false;
@@ -161,24 +149,19 @@ inline bool modifier_conflicts_with_axis(const std::string &raw_modifier,
 /* Canonical modifier string -> button mask. */
 inline bool modifier_mask(const std::string &raw, uint32_t &out) {
   const std::string canon = canonical_modifier(raw);
-  if (canon.empty())
-    return false;
+  if (canon.empty()) return false;
   uint32_t mask = 0;
   size_t pos = 0;
   while (pos <= canon.size()) {
     size_t plus = canon.find('+', pos);
-    if (plus == std::string::npos)
-      plus = canon.size();
+    if (plus == std::string::npos) plus = canon.size();
     const int idx = find_button_index(canon.substr(pos, plus - pos));
-    if (idx < 0 || (kButtons[idx].bit & ~kSupportedMask) != 0)
-      return false;
+    if (idx < 0 || (kButtons[idx].bit & ~kSupportedMask) != 0) return false;
     mask |= kButtons[idx].bit;
-    if (plus == canon.size())
-      break;
+    if (plus == canon.size()) break;
     pos = plus + 1;
   }
-  if (mask == 0)
-    return false;
+  if (mask == 0) return false;
   out = mask;
   return true;
 }

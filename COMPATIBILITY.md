@@ -4,7 +4,7 @@ This project touches shell internals and Sony's app installer, so the honest
 answer is: **one configuration is tested, and everything else is untested until
 someone reports it**. This page records what was actually verified on hardware.
 
-Tested with **v1.2.0 / v1.3.0**, the **v1.4.0** host/API, and the **v1.5.0** host/API unless noted otherwise. The watcher shares the controller button table and UDP protocol across these versions; the running watcher stayed loaded during host/API testing, so the embedded v1.5.0 watcher itself awaits a reboot on hardware.
+Tested with **v1.2.0 / v1.3.0**, the **v1.4.0 / v1.5.0** host/API, and the **v1.6.0** host/API unless noted otherwise. The watcher shares the controller button table and UDP protocol across these versions; the running watcher stayed loaded during host/API testing, so the embedded v1.6.0 watcher (background config polling) itself awaits a reboot on hardware.
 
 ## Verified configuration
 
@@ -16,16 +16,16 @@ Tested with **v1.2.0 / v1.3.0**, the **v1.4.0** host/API, and the **v1.5.0** hos
 | Discovery | SSDP MediaRenderer + UPnP description; reports name, model, manufacturer and UUID | Tested on the same LAN |
 | TV / audio path | Hisense TV + eARC/CEC to the WiiM; the TV's native volume overlay follows the WiiM's volume changes | Tested |
 | Controller | Standard DualSense (wireless) — buttons, sticks, press-to-bind capture, double-tap mute | Tested |
-| Settings page | HTTP API and embedded JavaScript exercised from a LAN client (`curl` + syntax checks); optional PIN gate (`X-PS5Vol-Pin`, 401s, set/change/clear, 15 s per-IP lockout after 5 wrong PINs), Host allow-list (403 for arbitrary hostnames), same-origin `Origin`/`Referer`/`Sec-Fetch-Site` POST checks, security headers, watcher/tile status fields, D-pad conflict validation and quick volume test endpoint; uses standard `fetch`/`URLSearchParams` and should work in any current browser | Server/API tested; browser-by-browser matrix untested |
-| Network recovery | Changed `wiim_ip` to an unreachable test address and back without restarting the payload; the worker reconnected and resynced (v1.5.0 reconnect fix). Config save kept mode `0600` and the running watcher still picked up control changes | Tested |
-| Installer | `install.sh` install (release download with SHA-256 check and `--file`) and `--uninstall` tested against ps5upload engine + Payload Manager; autoload and stored payload restored afterwards; mock-engine tests also cover proxy bypass, idempotency and disabled autoload preservation | Tested |
-| Build | Ubuntu 24.04 Docker builder image, PS5 Payload SDK v0.50, clang/lld 18; host tests for pad logic, shared button table, settings helpers, tile planning and JSON escaping; Node JS syntax check; shellcheck; mock installer test | Tested |
+| Settings page | HTTP API and embedded JavaScript exercised from a LAN client (`curl`, Node syntax/behavior tests, and host-compiled HTTP integration tests); optional PIN gate (`X-PS5Vol-Pin`, 401s, set/change/clear, 15 s per-IP lockout after 5 wrong PINs), Host allow-list (403 for arbitrary hostnames), same-origin `Origin`/`Referer`/`Sec-Fetch-Site` POST checks, 5 s total request deadline (HTTP 408 verified on console), security headers, serialized config saves preserving comments/unknown keys (verified on console), watcher/tile/last-event/last-error diagnostics, D-pad conflict validation, `wiim_scheme` selector and quick volume test endpoint; uses standard `fetch`/`URLSearchParams` and should work in any current browser | Server/API tested; browser-by-browser matrix untested |
+| Network recovery | Changed `wiim_ip` to an unreachable test address and back without restarting the payload; the worker reconnected and resynced (v1.5.0 reconnect fix). Also switched `wiim_scheme` to `http` (expected failure, error recorded) and back to `https` with automatic resync in v1.6.0. Config save kept mode `0600` and the running watcher still picked up control changes | Tested |
+| Installer | `install.sh` install (release download with SHA-256 check and `--file`) and `--uninstall` tested against ps5upload engine + Payload Manager; autoload and stored payload restored afterwards; mock-engine tests cover proxy bypass, idempotency, disabled-autoload preservation, release downloads and fail-closed/mismatch/missing checksum paths (`--allow-unverified`) | Tested |
+| Build | Ubuntu 24.04 Docker builder image, PS5 Payload SDK v0.50, clang/lld 18; host tests for pad logic, shared button table, settings/config/discovery helpers, tile planning and JSON escaping; host-compiled settings-server HTTP integration suite; Node JS syntax/behavior tests; clang-format check; shellcheck; mock installer tests | Tested |
 
 ## What should work on other hardware (but is untested)
 
 | Area | Expectation | Why it is untested / caveats |
 | --- | --- | --- |
-| WiiM Amp, WiiM Amp Ultra, WiiM Ultra, WiiM Pro, WiiM Mini | Should work if the device answers the same `httpapi.asp` commands over **HTTPS** with a self-signed certificate | Only the Amp Pro was available. Devices/firmware that only expose plain HTTP or a different API will not work with the current hard-coded `https://` URL. |
+| WiiM Amp, WiiM Amp Ultra, WiiM Ultra, WiiM Pro, WiiM Mini | Should work if the device answers the same `httpapi.asp` commands over **HTTPS** with a self-signed certificate, or over plain **HTTP** when `wiim_scheme=http` is selected | Only the Amp Pro was available. Plain HTTP (`wiim_scheme=http`) is implemented but untested on a real non-HTTPS device; devices with a different API still will not work. |
 | Other Linkplay-based amplifiers (Audio Pro, Arylic, etc.) | May work if they expose the same local API | Discovery matches `Linkplay`/`WiiM` in the UPnP description; the HTTP commands are shared on many Linkplay devices but not guaranteed. |
 | DualSense Edge | Standard buttons/sticks should work | Edge back paddles and Fn buttons are not exposed through `GamePad.GetData`; they cannot be bound. |
 | DualShock 4, third-party controllers | Standard buttons/sticks may work through the same `GamePad.GetData` API | Not tested; capture only listens to controller index 0. |

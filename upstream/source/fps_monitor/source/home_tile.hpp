@@ -5,22 +5,12 @@
 #pragma once
 
 #include <ctime>
-#include <pthread.h>
 #include <string>
-
-/* Held around every ucred authid swap in this process (the overlay inject's
- * and the tile uninstall's): two overlapping save/restore pairs could leave
- * the process on the wrong authid. */
-extern pthread_mutex_t g_authid_mutex;
 
 /* Call once before the web server starts. Remembers how long after boot Sony
  * calls must wait (`boot_settle_sec` of uptime) and, in the background,
  * restores the shortcut or adds it automatically. */
 void home_tile_start(time_t boot_settle_sec);
-
-/* Legacy explicit on/off request kept for the unbuilt upstream web UI; the
- * current settings page only reads home_tile_state() for diagnostics. */
-void home_tile_request(bool on);
 
 struct HomeTileState {
   bool on;           // installed (marker), or while busy: being added

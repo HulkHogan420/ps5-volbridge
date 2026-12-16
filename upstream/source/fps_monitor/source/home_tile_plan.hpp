@@ -27,14 +27,12 @@ constexpr bool install_ok(int rc) {
   return rc == 0 || static_cast<uint32_t>(rc) == 0x80990002u;
 }
 
-/* At payload start: restore the tile the user has (marker), add it on first
- * run; opted_out is only a legacy marker from the unbuilt upstream web UI. */
-enum class Start { Restore, Add, Nothing };
+/* At payload start: restore the tile the user already has (marker), or add
+ * it on the first run. The shortcut is automatic; there is no opt-out. */
+enum class Start { Restore, Add };
 
-constexpr Start start_action(bool marker, bool opted_out) {
-  if (marker)
-    return Start::Restore;
-  return opted_out ? Start::Nothing : Start::Add;
+constexpr Start start_action(bool marker) {
+  return marker ? Start::Restore : Start::Add;
 }
 
 /* At payload start with the marker present. The nullfs bind does not survive
@@ -44,8 +42,7 @@ constexpr Start start_action(bool marker, bool opted_out) {
 enum class Startup { None, Remount, Register };
 
 constexpr Startup startup_plan(bool files_changed, bool mount_live) {
-  if (files_changed)
-    return Startup::Register;
+  if (files_changed) return Startup::Register;
   return mount_live ? Startup::None : Startup::Remount;
 }
 

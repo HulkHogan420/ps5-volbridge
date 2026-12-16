@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Check that the embedded settings page JavaScript parses.
 const fs = require('fs');
 const path = require('path');

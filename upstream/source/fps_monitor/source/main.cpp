@@ -21,11 +21,14 @@
 #include <ps5/kernel.h>
 #include <ps5/payload.h>
 
+#include <atomic>
 #include <cerrno>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -86,21 +89,74 @@ const char *fault_name(int sig) {
   }
 }
 
+/* Async-signal-safe formatting helpers for the crash handler. */
+void crash_put(char *buf, size_t &len, size_t cap, const char *s) {
+  while (*s && len + 1 < cap)
+    buf[len++] = *s++;
+}
+
+void crash_put_uint(char *buf, size_t &len, size_t cap, unsigned long v,
+                    int base) {
+  char tmp[32];
+  size_t n = 0;
+  do {
+    const unsigned digit = (unsigned)(v % (unsigned long)base);
+    tmp[n++] = (char)(digit < 10 ? '0' + digit : 'a' + digit - 10);
+    v /= (unsigned long)base;
+  } while (v && n < sizeof(tmp));
+  while (n > 0 && len + 1 < cap)
+    buf[len++] = tmp[--n];
+}
+
+void crash_put_int(char *buf, size_t &len, size_t cap, long v) {
+  if (v < 0) {
+    crash_put(buf, len, cap, "-");
+    crash_put_uint(buf, len, cap, (unsigned long)(-(v + 1)) + 1UL, 10);
+  } else {
+    crash_put_uint(buf, len, cap, (unsigned long)v, 10);
+  }
+}
+
 void on_fault(int sig, siginfo_t *info, void *ctx) {
   long tid = -1;
   (void)syscall(SYS_thr_self, &tid);
   const ucontext_t *uc = static_cast<const ucontext_t *>(ctx);
-  LOG_ERROR("ps5vol: CRASH %s (%d) code=%d addr=%p rip=%#lx rsp=%#lx tid=%ld",
-            fault_name(sig), sig, info ? info->si_code : 0,
-            info ? info->si_addr : nullptr,
-            uc ? (unsigned long)uc->uc_mcontext.mc_rip : 0UL,
-            uc ? (unsigned long)uc->uc_mcontext.mc_rsp : 0UL, tid);
+  char buf[512];
+  size_t len = 0;
+  crash_put(buf, len, sizeof(buf), "ps5vol: CRASH ");
+  crash_put(buf, len, sizeof(buf), fault_name(sig));
+  crash_put(buf, len, sizeof(buf), " (");
+  crash_put_int(buf, len, sizeof(buf), sig);
+  crash_put(buf, len, sizeof(buf), ") code=");
+  crash_put_int(buf, len, sizeof(buf), info ? info->si_code : 0);
+  crash_put(buf, len, sizeof(buf), " addr=0x");
+  crash_put_uint(buf, len, sizeof(buf),
+                 (unsigned long)(info ? info->si_addr : nullptr), 16);
+  crash_put(buf, len, sizeof(buf), " rip=0x");
+  crash_put_uint(buf, len, sizeof(buf),
+                 uc ? (unsigned long)uc->uc_mcontext.mc_rip : 0UL, 16);
+  crash_put(buf, len, sizeof(buf), " rsp=0x");
+  crash_put_uint(buf, len, sizeof(buf),
+                 uc ? (unsigned long)uc->uc_mcontext.mc_rsp : 0UL, 16);
+  crash_put(buf, len, sizeof(buf), " tid=");
+  crash_put_int(buf, len, sizeof(buf), tid);
+  crash_put(buf, len, sizeof(buf), "\n");
+  const int fd = open(kCrashLogPath, O_WRONLY | O_CREAT | O_APPEND, 0666);
+  if (fd >= 0) {
+    const ssize_t ignored = write(fd, buf, len);
+    (void)ignored;
+    close(fd);
+  } else {
+    const ssize_t ignored = write(2, buf, len);
+    (void)ignored;
+  }
+  signal(sig, SIG_DFL);
   raise(sig);
 }
 
 void install_crash_handler() {
   static char alt_stack[64 * 1024];
-  stack_t ss {};
+  stack_t ss{};
   ss.ss_sp = alt_stack;
   ss.ss_size = sizeof(alt_stack);
   if (sigaltstack(&ss, nullptr) != 0)
@@ -134,11 +190,19 @@ const char *inject_result_name(onion::ToolboxInjectionResult r) {
   return "?";
 }
 
-bool alive_marker(const char *name) {
+bool alive_marker(const char *name, const char *expected_proc) {
   pid_t pid = -1;
-  return onion_ready_read_pid(name, &pid) && pid > 1 && pid != getpid() &&
-         onion_proc_is_alive(pid);
+  if (!onion_ready_read_pid(name, &pid) || pid <= 1 || pid == getpid() ||
+      !onion_proc_is_alive(pid))
+    return false;
+  char proc_name[64] = {};
+  if (sceKernelGetProcessName((int)pid, proc_name) >= 0)
+    return strcmp(proc_name, expected_proc) == 0;
+  return true;
 }
+
+std::atomic<int> g_inject_failures{0};
+std::atomic<bool> g_inject_gave_up{false};
 
 bool sprx_loaded(pid_t pid, const char *name) {
   uint32_t handle = static_cast<uint32_t>(-1);
@@ -169,7 +233,7 @@ bool wait_shellui_ready(pid_t pid) {
 
 void ensure_watcher(onion::ToolboxInject &injector) {
   const pid_t pid = onion_find_pid("SceShellUI");
-  timespec ts {};
+  timespec ts{};
   clock_gettime(CLOCK_MONOTONIC, &ts);
   static pid_t last_pid = -1;
   static time_t last_inject_at = 0;
@@ -177,13 +241,14 @@ void ensure_watcher(onion::ToolboxInject &injector) {
   static bool gave_up = false;
   if (pid != last_pid) {
     if (last_pid > 1) {
-      const bool ours = last_inject_at != 0 &&
-                        ts.tv_sec - last_inject_at <= kCrashWindowSec;
+      const bool ours =
+          last_inject_at != 0 && ts.tv_sec - last_inject_at <= kCrashWindowSec;
       crash_streak = ours ? crash_streak + 1 : 0;
       LOG_WARN("ps5vol: SceShellUI pid=%d gone%s", (int)last_pid,
                ours ? " within crash window of injection" : "");
       if (ours && crash_streak >= kMaxShellUiCrashes && !gave_up) {
         gave_up = true;
+        g_inject_gave_up.store(true);
         LOG_ERROR("ps5vol: SceShellUI died %d times after injection; stopping "
                   "injection for this session",
                   crash_streak);
@@ -191,8 +256,7 @@ void ensure_watcher(onion::ToolboxInject &injector) {
     }
     last_pid = pid;
   }
-  if (gave_up || pid <= 1 || injector.is_ready_for(pid))
-    return;
+  if (gave_up || pid <= 1 || injector.is_ready_for(pid)) return;
 
   static pid_t seen_pid = -1;
   static time_t seen_at = 0;
@@ -205,10 +269,8 @@ void ensure_watcher(onion::ToolboxInject &injector) {
 
   static pid_t failed_pid = -1;
   static int failures = 0;
-  if (pid == failed_pid && failures >= kInjectMaxFailures)
-    return;
-  if (!wait_shellui_ready(pid))
-    return;
+  if (pid == failed_pid && failures >= kInjectMaxFailures) return;
+  if (!wait_shellui_ready(pid)) return;
 
   LOG_INFO("ps5vol: injecting watcher into SceShellUI pid=%d", (int)pid);
   last_inject_at = ts.tv_sec ? ts.tv_sec : 1;
@@ -221,6 +283,8 @@ void ensure_watcher(onion::ToolboxInject &injector) {
   if (outcome.ready()) {
     LOG_INFO("ps5vol: watcher online pid=%d", (int)outcome.pid);
     failed_pid = -1;
+    failures = 0;
+    g_inject_failures.store(0);
     return;
   }
   LOG_ERROR("ps5vol: watcher inject failed pid=%d result=%s", (int)outcome.pid,
@@ -229,7 +293,9 @@ void ensure_watcher(onion::ToolboxInject &injector) {
     failed_pid = outcome.pid;
     failures = 0;
   }
-  if (++failures == kInjectMaxFailures)
+  ++failures;
+  g_inject_failures.store(failures);
+  if (failures == kInjectMaxFailures)
     LOG_WARN("ps5vol: giving up on SceShellUI pid=%d until it restarts",
              (int)outcome.pid);
 }
@@ -237,8 +303,7 @@ void ensure_watcher(onion::ToolboxInject &injector) {
 bool watcher_online() {
   const pid_t shell_pid = onion_find_pid("SceShellUI");
   pid_t watcher_pid = -1;
-  return shell_pid > 1 &&
-         onion_ready_read_pid(kShellUiMarker, &watcher_pid) &&
+  return shell_pid > 1 && onion_ready_read_pid(kShellUiMarker, &watcher_pid) &&
          watcher_pid == shell_pid && onion_proc_is_alive(watcher_pid);
 }
 
@@ -247,14 +312,11 @@ bool watcher_online() {
  * the ~2 minute post-boot settle wait. */
 void maybe_notify_ready() {
   static bool notified = false;
-  if (notified)
-    return;
-  NetBridgeState state {};
+  if (notified) return;
+  NetBridgeState state{};
   net_bridge_get_state(&state);
-  if (state.wiim_ip[0] == 0 || !state.synced)
-    return;
-  if (!watcher_online())
-    return;
+  if (state.wiim_ip[0] == 0 || !state.synced) return;
+  if (!watcher_online()) return;
   onion_notify(0, "[PS5 Volume Bridge] Ready - volume controls are active.");
   LOG_INFO("ps5vol: ready notification sent (watcher online, WiiM synced)");
   notified = true;
@@ -264,15 +326,30 @@ void maybe_notify_ready() {
 
 namespace ps5vol {
 
-bool watcher_online_runtime() { return ::watcher_online(); }
+RuntimeStatus runtime_status_get() {
+  RuntimeStatus status{};
+  status.shell_pid = (int)onion_find_pid("SceShellUI");
+  pid_t watcher_pid = -1;
+  if (onion_ready_read_pid(kShellUiMarker, &watcher_pid))
+    status.watcher_pid = (int)watcher_pid;
+  status.watcher_online = status.shell_pid > 1 &&
+                          status.watcher_pid == status.shell_pid &&
+                          onion_proc_is_alive(status.watcher_pid);
+  status.inject_failures = g_inject_failures.load();
+  status.inject_gave_up = g_inject_gave_up.load();
+  return status;
+}
+
+bool watcher_online_runtime() {
+  return runtime_status_get().watcher_online;
+}
 
 } // namespace ps5vol
 
 int main() {
   (void)syscall(SYS_thr_set_name, -1, "ps5vol.elf");
   payload_args_t *args = payload_get_args();
-  if (args)
-    kernel_base = args->kdata_base_addr;
+  if (args) kernel_base = args->kdata_base_addr;
   const int priv_rc = elfldr_raise_privileges(getpid());
 
   const int mkdir_errno = mkdir(kLogDir, 0777) == 0 ? 0 : errno;
@@ -281,14 +358,13 @@ int main() {
   onion_notify_set_send(
       reinterpret_cast<onion_notify_send_fn>(sceKernelSendNotificationRequest));
   install_crash_handler();
-  if (!args)
-    LOG_ERROR("ps5vol: no payload args; kernel_base unknown");
+  if (!args) LOG_ERROR("ps5vol: no payload args; kernel_base unknown");
   if (priv_rc != 0)
     LOG_ERROR("ps5vol: raising privileges failed rc=%d", priv_rc);
   if (mkdir_errno != 0 && mkdir_errno != EEXIST)
     LOG_ERROR("ps5vol: mkdir %s failed errno=%d", kLogDir, mkdir_errno);
 
-  if (alive_marker(kHostMarker)) {
+  if (alive_marker(kHostMarker, "ps5vol.elf")) {
     LOG_WARN("ps5vol: already running; exiting");
     return 0;
   }

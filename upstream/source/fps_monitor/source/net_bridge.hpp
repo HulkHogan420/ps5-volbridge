@@ -10,11 +10,16 @@ int net_bridge_start(void);
 /* Thread-safe snapshot for the settings web server. */
 struct NetBridgeState {
   char wiim_ip[64];
+  char wiim_scheme[8];
   int volume_step;
   int volume;
   int mute;
   bool synced;
-  long long last_sync_age_ms; /* -1 when not synced */
+  long long last_sync_age_ms;  /* -1 when not synced */
+  int last_event;              /* watcher token 'U'/'D'/'M', 0 if none */
+  long long last_event_age_ms; /* -1 when no event yet */
+  char last_error[160];        /* most recent WiiM worker error, "" if none */
+  long long last_error_age_ms; /* -1 when no error recorded */
 };
 
 void net_bridge_get_state(NetBridgeState *out);

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "home_tile_plan.hpp"
 #include <cassert>
 #include <cstdio>
@@ -16,10 +17,8 @@ int main() {
   assert(!install_ok(-1));
   assert(!install_ok(static_cast<int>(0x80000001u)));
 
-  assert(start_action(false, false) == Start::Add);
-  assert(start_action(true, false) == Start::Restore);
-  assert(start_action(false, true) == Start::Nothing);
-  assert(start_action(true, true) == Start::Restore);
+  assert(start_action(false) == Start::Add);
+  assert(start_action(true) == Start::Restore);
 
   assert(startup_plan(false, true) == Startup::None);
   assert(startup_plan(true, true) == Startup::Register);

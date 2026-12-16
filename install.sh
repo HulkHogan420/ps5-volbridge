@@ -9,7 +9,8 @@
 # payload from Payload Manager. See the README for cleaning up the Media tile.
 #
 # Requirements on this computer: python3, a reachable ps5upload engine
-# (default http://127.0.0.1:19113), and curl for downloading a release.
+# (default http://127.0.0.1:19113), and curl (plus sha256sum/shasum) when
+# downloading a release.
 set -euo pipefail
 
 REPO="HulkHogan420/ps5-volbridge"
@@ -18,6 +19,7 @@ ENGINE="${PS5UPLOAD_URL:-http://127.0.0.1:19113}"
 VERSION="${PS5VOL_VERSION:-latest}"
 FILE=""
 MODE="install"
+ALLOW_UNVERIFIED=0
 
 usage() {
   cat <<'EOF'
@@ -28,8 +30,9 @@ Options:
   --host <ip>        PS5 LAN address (or set PS5_HOST)
   --engine <url>     ps5upload engine URL (or set PS5UPLOAD_URL)
                      default: http://127.0.0.1:19113
-  --version <tag>    Release tag to download, e.g. v1.4.0 (default: latest)
+  --version <tag>    Release tag to download, e.g. v1.6.0 (default: latest)
   --file <path>      Install a local volbridge.elf instead of downloading
+  --allow-unverified Download without SHA-256 verification (not recommended)
   --uninstall        Remove local/volbridge from autoload and Payload Manager
   -h, --help         Show this help
 
@@ -50,6 +53,7 @@ while [[ $# -gt 0 ]]; do
     --engine) [[ $# -ge 2 ]] || die "--engine needs a value"; ENGINE="$2"; shift 2 ;;
     --version) [[ $# -ge 2 ]] || die "--version needs a value"; VERSION="$2"; shift 2 ;;
     --file) [[ $# -ge 2 ]] || die "--file needs a value"; FILE="$2"; shift 2 ;;
+    --allow-unverified) ALLOW_UNVERIFIED=1; shift ;;
     --uninstall) MODE="uninstall"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[install] unknown argument: $1" >&2; usage >&2; exit 2 ;;
@@ -72,7 +76,9 @@ if [[ "$MODE" == "install" ]]; then
   if [[ -z "$FILE" ]]; then
     command -v curl >/dev/null 2>&1 || die "curl is required to download the release"
     TMP_DIR="$(mktemp -d)"
-    if [[ "$VERSION" == "latest" ]]; then
+    if [[ -n "${PS5VOL_RELEASE_BASE_URL:-}" ]]; then
+      BASE_URL="${PS5VOL_RELEASE_BASE_URL%/}"
+    elif [[ "$VERSION" == "latest" ]]; then
       BASE_URL="https://github.com/${REPO}/releases/latest/download"
     else
       BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
@@ -80,7 +86,11 @@ if [[ "$MODE" == "install" ]]; then
     echo "[install] downloading volbridge.elf (${VERSION})..."
     curl -fsSL --max-time 120 -o "${TMP_DIR}/volbridge.elf" "${BASE_URL}/volbridge.elf" \
       || die "could not download ${BASE_URL}/volbridge.elf"
-    if curl -fsSL --max-time 30 -o "${TMP_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"; then
+    if [[ "$ALLOW_UNVERIFIED" == "1" ]]; then
+      echo "[install] warning: skipping checksum verification (--allow-unverified)" >&2
+    else
+      curl -fsSL --max-time 30 -o "${TMP_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS" \
+        || die "could not download ${BASE_URL}/SHA256SUMS (pass --allow-unverified to override)"
       if command -v sha256sum >/dev/null 2>&1; then
         (cd "${TMP_DIR}" && grep ' volbridge\.elf$' SHA256SUMS | sha256sum -c -) \
           || die "checksum verification failed"
@@ -89,10 +99,8 @@ if [[ "$MODE" == "install" ]]; then
         actual="$(shasum -a 256 "${TMP_DIR}/volbridge.elf" | awk '{print $1}')"
         [[ "$expected" == "$actual" ]] || die "checksum verification failed"
       else
-        echo "[install] warning: no sha256sum/shasum found; skipping checksum check" >&2
+        die "no sha256sum/shasum found; install a SHA-256 tool or pass --allow-unverified"
       fi
-    else
-      echo "[install] warning: SHA256SUMS not available for ${VERSION}; skipping checksum check" >&2
     fi
     FILE="${TMP_DIR}/volbridge.elf"
   else

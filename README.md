@@ -52,18 +52,18 @@ http://<PS5-IP>:8085/
 The page shows:
 
 - whether the WiiM is reachable, its current volume (0–100) and mute state, and how recently it synced;
-- **WiiM IP address**, with **Discover WiiM on LAN** (SSDP/UPnP discovery that lists Linkplay/WiiM devices with their name, model and IP; click a result to fill the field) and **Test connection** (saves the current settings, then reports whether the WiiM answers);
+- **WiiM IP address** and **WiiM connection protocol** (`HTTPS` default, or `HTTP` for some other Linkplay devices), with **Discover WiiM on LAN** (SSDP/UPnP discovery that lists Linkplay/WiiM devices with their name, model and IP; click a result to fill the field) and **Test connection** (saves the current settings, then reports whether the WiiM answers);
 - **volume step (1–20)**;
 - **Volume modifier** press-to-bind: click the field, press a button or chord on the DualSense, release to confirm; the page shows what is currently held and then the captured combination;
 - **Volume axis** dropdown;
 - a quick reminder of the controller gestures;
 - **Vol − / Vol + / Mute** quick test buttons that send the same volume/mute commands as the controller;
 - **Change settings PIN (optional)**, **Remove PIN protection**, and the current PIN protection state;
-- **Diagnostics**: installed version, watcher online/offline and Media-tile status, **Show logs** / **Refresh logs** for the host log, watcher log and crash log (last 8 KiB of each). Logs contain local IP addresses; redact them before sharing publicly.
+- **Diagnostics**: installed version, watcher online/offline state (PID and injection failure count/stopped flag), Media-tile status and last tile error, last controller event, last WiiM worker error, **Show logs** / **Refresh logs** for the host log, watcher log and crash log (last 8 KiB of each). Logs contain local IP addresses; redact them before sharing publicly.
 
 For press-to-bind, the ShellUI watcher streams raw primary-controller button snapshots to the host over loopback, so the settings page can capture any readable button or chord without extra software. Capturing a binding does not apply it until you click **Save & apply**. Capture stops with a message after 10 seconds, and the page warns instead of listening when the watcher is offline.
 
-Saving validates the values, atomically writes `/data/ps5vol/config.ini`, and applies them live (no reboot or payload restart):
+Saving validates the values, atomically writes `/data/ps5vol/config.ini` (preserving comments, blank lines and unknown keys/values; saved with mode `0600`), and applies them live (no reboot or payload restart):
 
 - the WiiM worker picks up a new IP or step within a fraction of a second; a changed IP reconnects automatically;
 - the ShellUI watcher re-reads the control settings about once a second and switches gestures immediately without reloading the hook.
@@ -75,7 +75,7 @@ The page is served from the PS5 itself, has no external resources, and works off
 ### Settings PIN and request security
 
 - **Optional settings PIN.** Set a PIN on the page or with `settings_pin=...` in `config.ini` (4–64 visible ASCII characters, no spaces). When a PIN is set, every `/api/*` request needs it in the `X-PS5Vol-Pin` header; the HTML page itself stays readable so it can show an unlock card. The PIN is sent in plain HTTP headers on your LAN, and is stored in `config.ini` on the console (saved with mode `0600`); it is not a PS5 login. Leave it unset to keep the old open behaviour. Clear it on the page with **Remove PIN protection** + **Save & apply** (or `clear_pin=1` via curl with the current PIN header). The API never returns the PIN, only `pin_set` in `/api/config`. After 5 wrong supplied PINs from one source IP, `/api/*` returns HTTP 429 for 15 seconds; background page polls without a PIN do not count towards that limit.
-- **Host check and CSRF check.** Requests must use an allowed `Host` header: an IPv4 literal (for example `http://<PS5-IP>:8085/`) or `localhost`. Arbitrary DNS hostnames are refused with HTTP 403, which blocks browser DNS-rebinding attempts; use the PS5's IP address or the Media-tab tile, not a custom hostname. A `POST` whose `Origin` or `Referer` header is present must also match `http://<Host>`, and `Sec-Fetch-Site: cross-site` is refused. Clients that send no `Origin`/`Referer` (for example `curl`) remain allowed. Responses include `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a restrictive Content-Security-Policy. Keep the PS5 on a trusted network and do not expose port 8085 to the internet.
+- **Host check and CSRF check.** Requests must use an allowed `Host` header: an IPv4 literal (for example `http://<PS5-IP>:8085/`) or `localhost`. Arbitrary DNS hostnames are refused with HTTP 403, which blocks browser DNS-rebinding attempts; use the PS5's IP address or the Media-tab tile, not a custom hostname. A `POST` whose `Origin` or `Referer` header is present must also match `http://<Host>`, and `Sec-Fetch-Site: cross-site` is refused. Clients that send no `Origin`/`Referer` (for example `curl`) remain allowed. Responses include `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a restrictive Content-Security-Policy. Each request has a 5-second total deadline (returns HTTP 408) so slow/incomplete connections cannot hold the four client slots. Keep the PS5 on a trusted network and do not expose port 8085 to the internet.
 
 ## How it works
 
@@ -93,8 +93,8 @@ volbridge.elf host  ──HTTPS──►  WiiM Amp Pro (https://<wiim_ip>/httpap
 ```
 
 - **Watcher:** hooks `GamePad.GetData` inside `SceShellUI` (the same read-only shortcut technique used by shell overlays), reads `control_modifier` / `control_axis` from the config about once a second, tracks the configured gesture, and sends one-byte UDP events to the host. It draws nothing and does not consume or alter game input.
-- **Host:** reads `/data/ps5vol/config.ini`, listens for watcher events on loopback, syncs the WiiM's current volume/mute state every second, and sends `setPlayerCmd:vol:<n>` / `setPlayerCmd:mute:<n>`. It uses `libSceHttp` with an accept-all SSL callback because the WiiM's local certificate is self-signed, with 2 s connect/send/receive timeouts and automatic reconnect/re-open after an error or WiiM IP change.
-- **Settings server:** a small HTTP server inside the same host process listens on TCP 8085, serves the embedded settings page, returns a live status snapshot from the worker plus watcher/tile status, exposes version/log tails for diagnostics, runs SSDP discovery for WiiM/Linkplay devices on request, handles the quick volume test endpoint, and writes config changes atomically before requesting a live reload.
+- **Host:** reads `/data/ps5vol/config.ini`, listens for watcher events on loopback, syncs the WiiM's current volume/mute state every second, and sends `setPlayerCmd:vol:<n>` / `setPlayerCmd:mute:<n>`. It uses `libSceHttp` with an accept-all SSL callback for HTTPS (the WiiM's local certificate is self-signed), supports `http` or `https` from `wiim_scheme`, has 2 s resolve/connect/send/receive timeouts, tracks the last event/error for Diagnostics, and automatically reopens/reconnects after an error, outage or endpoint change.
+- **Settings server:** a small HTTP server inside the same host process listens on TCP 8085, serves the embedded settings page, returns a live status snapshot from the worker plus watcher/tile status and diagnostics, exposes version/log tails, runs SSDP discovery for WiiM/Linkplay devices on request, handles the quick volume test endpoint, and serializes atomically-written config changes (preserving unknown keys/comments) before requesting a live reload.
 - **Discovery:** `GET /api/discover` sends SSDP `M-SEARCH` requests for UPnP MediaRenderer devices on UDP 239.255.255.250:1900, fetches each responder's `description.xml` over plain HTTP (bounded total time, LAN IPv4 only), keeps entries whose name/model/manufacturer matches WiiM or Linkplay, and returns their IP, name, model and UUID. Discovery is serialized and cached for 4 seconds. It uses separate short-lived sockets from the WiiM HTTPS worker.
 - **Connection test:** the settings page's **Test connection** button saves the current form values (same validation as Save & apply), then polls the worker snapshot for up to six seconds until the configured IP reports a live WiiM sync, or reports that it did not answer.
 - **Media-tab shortcut:** the host registers a small app tile (`VOLB00001`, title "PS5 Volume Bridge") whose `deeplinkUri` opens `http://127.0.0.1:8085/` in the PS5 browser. It stages the tile files under `/data/ps5vol/tile/VOLB00001/`, bind-mounts them at `/system_ex/app/VOLB00001`, and registers the title through Sony's `libSceAppInstUtil` (the same approach used by ps5upload's web UI tile). The nullfs bind is re-established automatically on later boots.
@@ -119,8 +119,9 @@ If you already run the [ps5upload](https://github.com/phantomptr/ps5upload) engi
 ./install.sh --host <PS5_IP>
 ```
 
-- Requirements on the computer running the script: `python3`, the ps5upload engine reachable at `http://127.0.0.1:19113`, and `curl` when downloading a release (`--file` does not need `curl`). Calls to the local engine bypass any `HTTP_PROXY`/`HTTPS_PROXY` environment settings.
-- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v1.5.0`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--uninstall`, `--host` or `PS5_HOST`.
+- Requirements on the computer running the script: `python3`, the ps5upload engine reachable at `http://127.0.0.1:19113`, and `curl` plus `sha256sum`/`shasum` when downloading a release (`--file` needs neither `curl` nor the checksum tools). Calls to the local engine bypass any `HTTP_PROXY`/`HTTPS_PROXY` environment settings.
+- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v1.6.0`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall`, `--host` or `PS5_HOST`.
+- Downloading a release now fails closed if `SHA256SUMS` or a SHA-256 tool is missing or the checksum does not match; `--allow-unverified` is required for old/custom releases without checksums.
 - The script requires Payload Manager to be running on the PS5. It preserves your existing autoload entries and pauses, appends `local/volbridge` only if missing, and does not enable autoload if you had disabled it (it prints a note instead).
 - After it finishes, reboot the PS5 and wait about two minutes for the ready notification, then configure the WiiM on the settings page (use **Discover WiiM on LAN**).
 
@@ -186,6 +187,9 @@ After the first successful run, files live under:
 # IPv4 address of the WiiM Amp Pro on your LAN.
 wiim_ip=192.168.1.50
 
+# Connection protocol: https (default) or http.
+wiim_scheme=https
+
 # WiiM volume points per volume step (1-20).
 volume_step=1
 
@@ -202,11 +206,12 @@ control_axis=right_y
 ```
 
 - **`wiim_ip`** (required) — IPv4 address of the WiiM. There is no built-in default. If it is missing or invalid, the host logs an error and re-reads the file every two seconds until a valid address appears.
+- **`wiim_scheme`** (optional, default `https`) — `https` or `http`. The tested WiiM Amp Pro answers only over HTTPS; `http` is available for other Linkplay devices that expose plain HTTP on port 80.
 - **`volume_step`** (optional, default `1`) — integer from 1 to 20. `step` is accepted as an alias.
 - **`control_modifier`** (optional, default `r3`) — 1–4 button ids joined with `+`, held while moving the volume axis. Double-tapping this modifier with the axis centred toggles mute. Legacy single-button aliases `l1_r1`, `l1r1` and `touch_pad` are accepted.
 - **`control_axis`** (optional, default `right_y`) — vertical control read while the modifier is held: right stick, left stick, or D-pad up/down. `right`, `left` and `d-pad` aliases are accepted.
-- **`settings_pin`** (optional, default unset) — 4–64 visible ASCII characters with no spaces. When set, `/api/*` requests (including `/api/config`, `/api/volume`, `/api/logs`, `/api/discover` and `/api/learn`) must send `X-PS5Vol-Pin: <pin>`; the HTML page stays readable and shows an unlock prompt. Saving settings on the page can set, change or clear it (`new_pin=...` / `clear_pin=1` on `POST /api/config`). The PIN is stored in plain text in `config.ini` (mode `0600`) and sent unencrypted over LAN HTTP; it is not a PS5 login.
-- Changes saved through the settings page are written atomically and applied immediately: the host worker reloads WiiM IP/step, and the ShellUI watcher reloads controls within about a second.
+- **`settings_pin`** (optional, default unset) — 4–64 visible ASCII characters with no spaces (use at least 6 for better security). When set, `/api/*` requests (including `/api/config`, `/api/volume`, `/api/logs`, `/api/discover` and `/api/learn`) must send `X-PS5Vol-Pin: <pin>`; the HTML page stays readable and shows an unlock prompt. Saving settings on the page can set, change or clear it (`new_pin=...` / `clear_pin=1` on `POST /api/config`). The PIN is stored in plain text in `config.ini` (mode `0600`) and sent unencrypted over LAN HTTP; it is not a PS5 login.
+- Changes saved through the settings page are written atomically, preserve comments/unknown keys, and apply immediately: the host worker reloads WiiM IP/scheme/step, and the ShellUI watcher reloads controls within about a second.
 - If you edit `config.ini` manually while the payload is already running with a valid config, the host needs a restart (or reboot) to apply IP/step changes; control changes are picked up by the watcher automatically. The settings page avoids all of that.
 - If the WiiM's LAN address changes, update `wiim_ip` on the settings page — no restart is required. A DHCP reservation for the WiiM is still recommended.
 
@@ -231,9 +236,9 @@ out/vol_shellui.elf    watcher, also embedded inside volbridge.elf
 
 Only `out/volbridge.elf` needs to be copied to the PS5.
 
-**Host tests:** `./test.sh` runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `home_tile_plan_test`, `json_util_test`), compile-checks the discovery helper, checks the embedded settings-page JavaScript syntax with Node, and runs the mock-engine installer test (`tests/install_test.py`). Requirements: `g++`, `python3`, and `node`.
+**Host tests:** `./test.sh` runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `config_util_test`, `discover_util_test`, `home_tile_plan_test`, `json_util_test`), the host compiled `settings_server` HTTP integration test, compile-checks the discovery helper, checks the embedded settings-page JavaScript syntax and behavior with Node, and runs the mock-engine installer tests (`tests/install_test.py`, including release checksum paths). Requirements: `g++`, `python3`, and `node`.
 
-**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `version.hpp` matches the tag (for example tag `v1.5.0` must have `kVersion = "1.5.0"`). It runs `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS syntax check and installer test), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
+**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `version.hpp` matches the tag (for example tag `v1.6.0` must have `kVersion = "1.6.0"`). It runs `clang-format --dry-run --Werror` on the project C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
 
 ### Manual build
 
@@ -258,9 +263,10 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 - `upstream/source/fps_monitor/shellui/main.cpp` — ShellUI bootstrap, `GamePad.GetData` hook, UDP sender.
 - `upstream/source/fps_monitor/source/net_bridge.cpp` — config parser/reload, WiiM HTTPS worker with timeouts/reconnect, loopback UDP listener, status snapshot and quick-test event sender.
 - `upstream/source/fps_monitor/source/settings_server.cpp` — embedded settings page, optional PIN/host/CSRF checks, press-to-bind capture API, quick volume test, watcher/tile status, discovery/logs endpoints, JSON/form API and config writer on port 8085.
-- `upstream/source/fps_monitor/source/settings_util.hpp` — host-testable validation, form parsing, header/Host/Origin helpers shared by the settings server and tests.
-- `upstream/source/fps_monitor/source/runtime_status.hpp` — watcher online status exposed to the settings page.
-- `upstream/source/fps_monitor/source/discover.cpp` / `discover.hpp` — SSDP + UPnP description discovery for WiiM/Linkplay devices (UDP/TCP sockets, bounded and cached).
+- `upstream/source/fps_monitor/source/settings_util.hpp` — host-testable IP, PIN, form parsing and header/Host/Origin helpers shared by the settings server and tests.
+- `upstream/source/fps_monitor/source/config_util.hpp` — host-testable config.ini rendering that preserves comments/unknown keys.
+- `upstream/source/fps_monitor/source/runtime_status.hpp` — watcher online/PID/injection status exposed to the settings page.
+- `upstream/source/fps_monitor/source/discover.cpp` / `discover.hpp` / `discover_util.hpp` — SSDP + UPnP description discovery for WiiM/Linkplay devices (bounded/cached sockets plus host-testable parsing helpers).
 - `upstream/source/fps_monitor/source/version.hpp` — version string shown in diagnostics and logs.
 - `upstream/source/fps_monitor/source/home_tile.cpp` / `home_tile_plan.hpp` — Media-tab tile files, nullfs bind and Sony app registration.
 - `upstream/source/fps_monitor/source/volbridge_icon.c` + `assets/volbridge_icon0.png` — embedded tile icon (`tools/make_icon.js` regenerates it).
@@ -269,10 +275,11 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 - `test.sh` — local host test runner (C++ tests, page JS syntax check, mock installer test).
 - `tests/pad_test.cpp` — host unit tests for the controller gesture logic.
 - `tests/button_table_test.cpp` — host unit tests for the shared button table and modifier parser.
-- `tests/settings_util_test.cpp` — host unit tests for settings validation, form parsing and Host/Origin checks.
+- `tests/settings_util_test.cpp` / `tests/config_util_test.cpp` / `tests/discover_util_test.cpp` — host unit tests for validation/security helpers, config preservation and discovery parsing.
+- `tests/settings_server_test.cpp` + `tests/host_stubs/` — host compiled HTTP integration tests (routing, Host/PIN/CSRF middleware, slowloris deadline, PIN throttle, concurrent saves, volume/PIN/config APIs).
 - `tests/home_tile_plan_test.cpp` / `tests/json_util_test.cpp` — host unit tests for tile planning and JSON escaping.
-- `tests/check_page_js.js` — Node syntax check for the embedded settings page JavaScript.
-- `tests/install_test.py` — mock ps5upload-engine tests for install/uninstall/proxy bypass.
+- `tests/check_page_js.js` / `tests/page_behavior_test.js` — Node syntax check and browserless DOM behavior test for the embedded settings page JavaScript.
+- `tests/install_test.py` — mock ps5upload-engine tests for install/uninstall/proxy bypass/release checksum paths.
 - `config.example.ini` — annotated example configuration, including optional `settings_pin`.
 - `CHANGELOG.md` — release notes summary.
 - `COMPATIBILITY.md` — tested/untested hardware and feature matrix.
@@ -344,7 +351,8 @@ ps5vol-ui: watcher online pid=... port=39032
 - The WiiM's local certificate is self-signed, so the host accepts any certificate for the configured IP. This is intended for a trusted local LAN only. Do not expose the WiiM or PS5 to an untrusted network.
 - Input pass-through is intentional: the game still sees R3 and right-stick movement. Fully suppressing the gesture would require a more invasive input hook.
 - The WiiM local HTTP API is community-documented and unofficial; firmware changes could alter it.
-- The settings page on port 8085 uses plain HTTP. The optional settings PIN gates `/api/*`, Host/Origin checks block browser DNS-rebinding and cross-site POSTs, and wrong PINs are throttled per source IP, but the PIN is sent unencrypted over the LAN and stored unencrypted in `config.ini` (mode `0600`). Anyone on your LAN who can reach the PS5 can still read the page and attempt the PIN. Access it by PS5 IP address or `localhost`; arbitrary hostnames are refused. Do not port-forward it or expose it to untrusted networks.
+- The settings page on port 8085 uses plain HTTP. The optional settings PIN gates `/api/*`, Host/Origin checks block browser DNS-rebinding and cross-site POSTs, incomplete/slow requests time out after 5 seconds, and wrong PINs are throttled per source IP, but the PIN is sent unencrypted over the LAN and stored unencrypted in `config.ini` (mode `0600`). Anyone on your LAN who can reach the PS5 can still read the page and attempt the PIN. Access it by PS5 IP address or `localhost`; arbitrary hostnames are refused. Do not port-forward it or expose it to untrusted networks.
+- Plain-HTTP WiiM support (`wiim_scheme=http`) is implemented but only the HTTPS WiiM Amp Pro path has been verified on hardware; other Linkplay devices remain untested.
 - No on-screen HUD is drawn by this project.
 
 ## Credits, AI disclosure, and license

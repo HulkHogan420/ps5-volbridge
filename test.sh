@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Host test suite: C++ unit tests, discovery compile check, embedded page JS
 # syntax check, and mock-engine installer tests.
 # Requires: g++, python3, node.
@@ -30,6 +31,17 @@ cd "${ROOT}"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
   -I upstream/source/fps_monitor/source \
+  tests/config_util_test.cpp -o "${TMP_DIR}/config_util_test"
+"${TMP_DIR}/config_util_test"
+
+"${CXX}" -std=c++20 -Wall -Wextra -Werror \
+  -I upstream/source/fps_monitor/common \
+  -I upstream/source/fps_monitor/source \
+  tests/discover_util_test.cpp -o "${TMP_DIR}/discover_util_test"
+"${TMP_DIR}/discover_util_test"
+
+"${CXX}" -std=c++20 -Wall -Wextra -Werror \
+  -I upstream/source/fps_monitor/source \
   tests/home_tile_plan_test.cpp -o "${TMP_DIR}/home_tile_plan_test"
 "${TMP_DIR}/home_tile_plan_test"
 
@@ -38,12 +50,22 @@ cd "${ROOT}"
   tests/json_util_test.cpp -o "${TMP_DIR}/json_util_test"
 "${TMP_DIR}/json_util_test"
 
+"${CXX}" -std=c++20 -Wall -Wextra -Werror -pthread \
+  -DPS5VOL_HOST_TESTS \
+  -I tests/host_stubs \
+  -I upstream/source/fps_monitor/common \
+  -I upstream/source/fps_monitor/source \
+  upstream/source/fps_monitor/source/settings_server.cpp \
+  tests/settings_server_test.cpp -o "${TMP_DIR}/settings_server_test"
+"${TMP_DIR}/settings_server_test"
+
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
   -I upstream/source/fps_monitor/common \
   -I upstream/source/fps_monitor/source \
   -c upstream/source/fps_monitor/source/discover.cpp -o "${TMP_DIR}/discover.o"
 
 node tests/check_page_js.js
+node tests/page_behavior_test.js
 python3 tests/install_test.py
 
 echo "all host tests passed"

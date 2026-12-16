@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
 """Mock-engine tests for install.sh install/uninstall behaviour."""
+import hashlib
 import json
 import os
 import pathlib
@@ -41,8 +43,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _reply_bytes(self, code, data, content_type="application/octet-stream"):
+        self.send_response(code)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
+        if parsed.path.endswith("/volbridge.elf"):
+            self._reply_bytes(200, RELEASE_PAYLOAD)
+            return
+        if parsed.path.endswith("/SHA256SUMS"):
+            if parsed.path.startswith("/release-nosum/"):
+                self._reply(404, {"error": "not found"})
+                return
+            digest = hashlib.sha256(
+                b"wrong payload" if parsed.path.startswith("/release-bad/")
+                else RELEASE_PAYLOAD).hexdigest()
+            self._reply_bytes(200,
+                              f"{digest}  volbridge.elf\n".encode("utf-8"),
+                              "text/plain")
+            return
         if parsed.path == "/api/ps5/pldmgr":
             with STATE.lock:
                 payloads = [
@@ -92,12 +115,28 @@ class Handler(BaseHTTPRequestHandler):
         self._reply(404, {"ok": False, "error": "not found"})
 
 
-def run_install(args, env_extra=None):
+PROXY_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
+              "ALL_PROXY", "all_proxy")
+RELEASE_PAYLOAD = b"\x7fELF release payload for installer tests\n"
+
+
+def reset_state():
+    with STATE.lock:
+        STATE.autoload_enabled = True
+        STATE.autoload_list = ["local/kstuff", "!1000"]
+        STATE.payloads = {}
+        STATE.uploads = []
+        STATE.delete_calls = 0
+
+
+def run_install(args, env_extra=None, proxy_bypass_check=True):
     env = os.environ.copy()
-    # Verify the installer bypasses proxy env vars for local engine calls.
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
-                "ALL_PROXY", "all_proxy"):
-        env[key] = "http://127.0.0.1:1"
+    for key in PROXY_KEYS:
+        if proxy_bypass_check:
+            # Verify the installer bypasses proxy env vars for local engine calls.
+            env[key] = "http://127.0.0.1:1"
+        else:
+            env.pop(key, None)
     if env_extra:
         env.update(env_extra)
     return subprocess.run(
@@ -159,6 +198,43 @@ def main() -> int:
             r = run_install(["--file", str(pathlib.Path(tmp) / "missing.elf")])
             assert r.returncode != 0
             assert "file not found" in r.stderr
+
+            # Release download paths (requires curl in the test environment).
+            reset_state()
+            r = run_install(
+                ["--version", "v9.9.9"],
+                env_extra={"PS5VOL_RELEASE_BASE_URL": BASE_URL + "/release"},
+                proxy_bypass_check=False)
+            assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+            assert STATE.payloads.get("volbridge.elf") == RELEASE_PAYLOAD
+            assert "volbridge.elf: OK" in r.stdout
+
+            reset_state()
+            r = run_install(
+                ["--version", "v9.9.9"],
+                env_extra={"PS5VOL_RELEASE_BASE_URL": BASE_URL + "/release-nosum"},
+                proxy_bypass_check=False)
+            assert r.returncode != 0
+            assert "SHA256SUMS" in r.stderr
+            assert STATE.uploads == []
+
+            reset_state()
+            r = run_install(
+                ["--version", "v9.9.9", "--allow-unverified"],
+                env_extra={"PS5VOL_RELEASE_BASE_URL": BASE_URL + "/release-nosum"},
+                proxy_bypass_check=False)
+            assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+            assert "skipping checksum verification" in r.stderr
+            assert STATE.payloads.get("volbridge.elf") == RELEASE_PAYLOAD
+
+            reset_state()
+            r = run_install(
+                ["--version", "v9.9.9"],
+                env_extra={"PS5VOL_RELEASE_BASE_URL": BASE_URL + "/release-bad"},
+                proxy_bypass_check=False)
+            assert r.returncode != 0
+            assert "checksum verification failed" in r.stderr
+            assert STATE.uploads == []
     finally:
         server.shutdown()
         server.server_close()

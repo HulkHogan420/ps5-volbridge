@@ -1,0 +1,239 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Browserless behavior test for the embedded settings page JavaScript.
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const root = path.resolve(__dirname, '..');
+const sourcePath = path.join(
+  root, 'upstream/source/fps_monitor/source/settings_server.cpp');
+const src = fs.readFileSync(sourcePath, 'utf8');
+const match = src.match(/R"PS5VOLPAGE\(([\s\S]*?)\)PS5VOLPAGE"/);
+if (!match) throw new Error('settings page literal not found');
+let html = match[1].replace('__BUTTONS__', '[]');
+const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+if (scripts.length !== 1) throw new Error('expected one script block');
+
+class FakeElement {
+  constructor(id) {
+    this.id = id;
+    this.value = '';
+    this.textContent = '';
+    this.innerHTML = '';
+    this.hidden = false;
+    this.className = '';
+    this.disabled = false;
+    this.checked = false;
+    this.listeners = {};
+    this.children = [];
+    this.classList = {
+      add: () => {},
+      remove: () => {},
+    };
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] = this.listeners[type] || []).push(fn);
+  }
+  dispatch(type, extra) {
+    const ev = Object.assign({ preventDefault() {} }, extra || {});
+    for (const fn of this.listeners[type] || []) fn(ev);
+  }
+  appendChild(child) { this.children.push(child); }
+  focus() { this.focused = true; }
+}
+
+async function flush() {
+  for (let i = 0; i < 8; i++) await Promise.resolve();
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+async function main() {
+  const elements = new Map();
+  const document = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, new FakeElement(id));
+      return elements.get(id);
+    },
+    createElement(tag) { return new FakeElement(tag); },
+  };
+
+  const state = {
+    pin: '',
+    config: {
+      version: '1.6.0',
+      wiim_ip: '192.168.1.50',
+      wiim_scheme: 'https',
+      volume_step: 1,
+      control_modifier: 'r3',
+      control_axis: 'right_y',
+      pin_set: false,
+      synced: true,
+      volume: 25,
+      mute: false,
+      age_ms: 1000,
+      watcher_online: true,
+      watcher_pid: 58,
+      shell_pid: 58,
+      inject_failures: 0,
+      inject_gave_up: false,
+      tile_on: true,
+      tile_busy: false,
+      tile_error: '',
+      last_event: 68,
+      last_event_age_ms: 2000,
+      last_error: '',
+      last_error_age_ms: -1,
+    },
+    calls: [],
+    intervalCallbacks: [],
+    timeouts: [],
+  };
+
+  function response(status, data) {
+    return {
+      status,
+      ok: status >= 200 && status < 300,
+      json: () => Promise.resolve(data),
+    };
+  }
+
+  async function fetchStub(url, options) {
+    const opts = options || {};
+    const headers = opts.headers || {};
+    state.calls.push({ url, options: opts, headers });
+    if (url === '/api/config' && (!opts.method || opts.method === 'GET')) {
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
+      return response(200, Object.assign({}, state.config, {
+        pin_set: !!state.pin,
+      }));
+    }
+    if (url === '/api/config' && opts.method === 'POST') {
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
+      const form = new URLSearchParams(opts.body || '');
+      state.config.wiim_ip = form.get('wiim_ip') || state.config.wiim_ip;
+      state.config.wiim_scheme = form.get('wiim_scheme') || state.config.wiim_scheme;
+      state.config.volume_step = Number(form.get('volume_step')) || 1;
+      state.config.control_modifier = form.get('control_modifier') || 'r3';
+      state.config.control_axis = form.get('control_axis') || 'right_y';
+      const newPin = form.get('new_pin') || '';
+      const clearPin = form.get('clear_pin') || '';
+      if (clearPin) state.pin = '';
+      else if (newPin) state.pin = newPin;
+      return response(200, { ok: true });
+    }
+    if (url === '/api/volume') {
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
+      return response(200, { ok: true });
+    }
+    if (url === '/api/discover') return response(200, []);
+    if (url === '/api/logs') return response(200, { host: '', watcher: '', crash: '' });
+    if (url === '/api/learn')
+      return response(200, { current_mask: 0, chord_mask: 0, completed_seq: 0 });
+    return response(404, { ok: false, error: 'not found' });
+  }
+
+  const context = vm.createContext({
+    document,
+    fetch: fetchStub,
+    URLSearchParams,
+    setInterval(fn) {
+      state.intervalCallbacks.push(fn);
+      return state.intervalCallbacks.length;
+    },
+    clearInterval() {},
+    setTimeout(fn) {
+      state.timeouts.push(fn);
+      return state.timeouts.length;
+    },
+    clearTimeout() {},
+    console,
+  });
+  vm.runInContext(scripts[0][1], context);
+  await flush();
+
+  const el = (id) => document.getElementById(id);
+  assert.strictEqual(el('form').hidden, false);
+  assert.strictEqual(el('pin_card').hidden, true);
+  assert.strictEqual(el('version').textContent, '1.6.0');
+  assert(el('status').innerHTML.includes('Connected'));
+  assert.strictEqual(el('pin_state').textContent, 'PIN protection: Off');
+  assert(el('runtime_status').textContent.includes('Watcher: online'));
+  assert(el('runtime_status').textContent.includes('Tile: installed'));
+  assert(el('activity_status').textContent.includes('volume up'));
+  assert.strictEqual(el('wiim_scheme').value, 'https');
+
+  // Save with scheme + controls.
+  el('wiim_ip').value = '192.168.1.55';
+  el('wiim_scheme').value = 'http';
+  el('volume_step').value = '2';
+  el('control_modifier').value = 'l1+r1';
+  el('control_axis').value = 'dpad';
+  const postsBefore = state.calls.filter((c) => c.url === '/api/config' && c.options.method === 'POST').length;
+  el('form').dispatch('submit');
+  await flush();
+  const posts = state.calls.filter((c) => c.url === '/api/config' && c.options.method === 'POST');
+  assert.strictEqual(posts.length, postsBefore + 1);
+  assert(posts[posts.length - 1].options.body.includes('wiim_scheme=http'));
+  assert(posts[posts.length - 1].options.body.includes('control_modifier=l1%2Br1'));
+  assert.strictEqual(state.config.wiim_scheme, 'http');
+
+  // D-pad conflict is rejected client-side without another POST.
+  el('control_modifier').value = 'up';
+  el('control_axis').value = 'dpad';
+  const postsNow = state.calls.filter((c) => c.url === '/api/config' && c.options.method === 'POST').length;
+  el('form').dispatch('submit');
+  await flush();
+  assert(el('msg').textContent.includes('D-pad up/down'));
+  assert.strictEqual(
+    state.calls.filter((c) => c.url === '/api/config' && c.options.method === 'POST').length,
+    postsNow);
+
+  // Quick volume button.
+  const volCallsBefore = state.calls.filter((c) => c.url === '/api/volume').length;
+  el('vol_up_btn').dispatch('click');
+  await flush();
+  const volCalls = state.calls.filter((c) => c.url === '/api/volume');
+  assert.strictEqual(volCalls.length, volCallsBefore + 1);
+  assert(volCalls[volCalls.length - 1].options.body.includes('action=up'));
+
+  // Locked page -> unlock flow.
+  state.pin = 'secret1';
+  state.config.pin_set = true;
+  el('control_modifier').value = 'r3';
+  el('control_axis').value = 'right_y';
+  state.intervalCallbacks[0]();
+  await flush();
+  assert.strictEqual(el('form').hidden, true);
+  assert.strictEqual(el('pin_card').hidden, false);
+
+  el('pin_input').value = 'wrong';
+  el('pin_btn').dispatch('click');
+  await flush();
+  assert.strictEqual(el('pin_msg').textContent, 'Incorrect PIN.');
+
+  el('pin_input').value = 'secret1';
+  el('pin_btn').dispatch('click');
+  await flush();
+  assert.strictEqual(el('form').hidden, false);
+  assert.strictEqual(el('pin_card').hidden, true);
+  assert.strictEqual(el('pin_state').textContent, 'PIN protection: On');
+
+  // Watcher offline: bind capture refuses to start.
+  state.config.watcher_online = false;
+  state.intervalCallbacks[0]();
+  await flush();
+  el('modifier_btn').dispatch('click');
+  assert(el('learn_msg').textContent.includes('Watcher is not online yet'));
+
+  console.log('settings page behavior tests passed');
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

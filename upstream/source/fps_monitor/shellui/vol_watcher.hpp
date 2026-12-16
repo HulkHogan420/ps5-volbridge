@@ -45,10 +45,8 @@ inline float axis_y(const Controls &c, uint32_t buttons, float right_y,
   case Axis::Dpad: {
     const bool up = (buttons & kUp) != 0;
     const bool down = (buttons & kDown) != 0;
-    if (down && !up)
-      return 1.0f;
-    if (up && !down)
-      return -1.0f;
+    if (down && !up) return 1.0f;
+    if (up && !down) return -1.0f;
     return 0.0f;
   }
   case Axis::RightY:
@@ -59,12 +57,12 @@ inline float axis_y(const Controls &c, uint32_t buttons, float right_y,
 
 struct PadState {
   bool mod_prev = false;
-  bool mod_armed = false;   /* axis was centred when the modifier went down */
-  bool mod_tilted = false;  /* a volume event fired during this hold */
-  int8_t dir_latch = 0;     /* 0 none, +1 positive Y (down), -1 negative (up) */
+  bool mod_armed = false;  /* axis was centred when the modifier went down */
+  bool mod_tilted = false; /* a volume event fired during this hold */
+  int8_t dir_latch = 0;    /* 0 none, +1 positive Y (down), -1 negative (up) */
   int64_t mod_down_ms = 0;
   int64_t next_repeat_ms = 0;
-  int clicks = 0;           /* quick modifier taps without tilt */
+  int clicks = 0; /* quick modifier taps without tilt */
   int64_t last_release_ms = 0;
 };
 
@@ -88,8 +86,7 @@ inline int pad_update(PadState &s, uint32_t buttons, const Controls &controls,
     return 0;
   }
 
-  if (s.clicks > 0 && now_ms - s.last_release_ms > kDoubleTapMs)
-    s.clicks = 0;
+  if (s.clicks > 0 && now_ms - s.last_release_ms > kDoubleTapMs) s.clicks = 0;
 
   const uint32_t mask =
       controls.modifier_mask != 0 ? controls.modifier_mask : kR3;
@@ -123,8 +120,7 @@ inline int pad_update(PadState &s, uint32_t buttons, const Controls &controls,
     s.dir_latch = 0;
     s.next_repeat_ms = 0;
   } else if (mod_down) {
-    if (!s.mod_armed && near_centre(y))
-      s.mod_armed = true;
+    if (!s.mod_armed && near_centre(y)) s.mod_armed = true;
 
     if (s.mod_armed) {
       int8_t want = 0;

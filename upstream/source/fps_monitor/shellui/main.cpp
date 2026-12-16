@@ -30,6 +30,7 @@ extern "C" {
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -44,7 +45,7 @@ constexpr uint16_t kEventPort = 39032;
 constexpr uint16_t kRawPort = 39033;
 constexpr const char *kReadyMarker = "ps5vol_ui2";
 constexpr const char *kConfigPath = "/user/data/ps5vol/config.ini";
-constexpr int64_t kConfigCheckEveryMs = 1000;
+constexpr unsigned kConfigPollSec = 1;
 constexpr unsigned kKeepAliveSleepSec = 0x100000;
 
 struct GamePadData {
@@ -75,7 +76,7 @@ int64_t monotonic_ms() {
 }
 
 int g_udp_fd = -2;
-sockaddr_in g_udp_addr {};
+sockaddr_in g_udp_addr{};
 
 void send_event(char event) {
   if (g_udp_fd == -2) {
@@ -96,7 +97,7 @@ void send_event(char event) {
 }
 
 int g_raw_fd = -2;
-sockaddr_in g_raw_addr {};
+sockaddr_in g_raw_addr{};
 
 /* Raw button snapshots for the settings page's press-to-bind capture. Only
  * the primary controller (device index 0) is sent, and only when the
@@ -125,10 +126,13 @@ void send_raw_buttons(uint32_t mask) {
   }
 }
 
+pthread_mutex_t g_state_mu = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t g_hook_mu = PTHREAD_MUTEX_INITIALIZER;
 ps5vol::PadState g_pads[4];
+uint32_t g_pads_gen[4] = {};
 ps5vol::Controls g_controls;
-bool g_controls_initialized = false;
-int64_t g_last_config_check_ms = 0;
+uint32_t g_controls_gen = 0;
+uint32_t g_prev_raw_buttons = 0;
 
 const char *axis_name(ps5vol::Axis a) {
   switch (a) {
@@ -167,68 +171,87 @@ char *trim_ws(char *s) {
 /* Reads control_modifier / control_axis from config.ini. Missing or invalid
  * values leave the defaults (R3 + right stick). */
 void load_controls(ps5vol::Controls &out) {
-  out = ps5vol::Controls {};
+  out = ps5vol::Controls{};
   const int fd = open(kConfigPath, O_RDONLY);
-  if (fd < 0)
-    return;
+  if (fd < 0) return;
   char buf[2048];
   const ssize_t n = read(fd, buf, sizeof(buf) - 1);
   close(fd);
-  if (n <= 0)
-    return;
+  if (n <= 0) return;
   buf[n] = 0;
 
   char *save = nullptr;
   for (char *line = strtok_r(buf, "\n", &save); line;
        line = strtok_r(nullptr, "\n", &save)) {
     char *text = trim_ws(line);
-    if (*text == 0 || *text == '#' || *text == ';')
-      continue;
+    if (*text == 0 || *text == '#' || *text == ';') continue;
     char *eq = std::strchr(text, '=');
-    if (!eq)
-      continue;
+    if (!eq) continue;
     *eq = 0;
     char *key = trim_ws(text);
     char *value = trim_ws(eq + 1);
     if (std::strcmp(key, "control_modifier") == 0) {
       uint32_t mask = 0;
-      if (ps5vol::modifier_mask(value, mask))
-        out.modifier_mask = mask;
+      if (ps5vol::modifier_mask(value, mask)) out.modifier_mask = mask;
     } else if (std::strcmp(key, "control_axis") == 0) {
       ps5vol::Axis a;
-      if (parse_axis(value, a))
-        out.axis = a;
+      if (parse_axis(value, a)) out.axis = a;
     }
   }
 }
 
-/* Re-reads config at most once per second while the hook is being polled.
- * Invalid or missing entries silently fall back to defaults. */
-void refresh_controls(int64_t now_ms, bool force) {
-  if (!force && now_ms - g_last_config_check_ms < kConfigCheckEveryMs)
-    return;
-  g_last_config_check_ms = now_ms;
-
+/* Reads config on a background thread so the GamePad.GetData hook never does
+ * filesystem I/O on the ShellUI thread. The hook only takes a short mutex
+ * snapshot; a generation counter resets in-progress gestures when controls
+ * change. Invalid or missing entries silently fall back to defaults. */
+void load_initial_controls() {
   ps5vol::Controls next;
   load_controls(next);
-  if (!g_controls_initialized ||
-      next.modifier_mask != g_controls.modifier_mask ||
-      next.axis != g_controls.axis) {
-    g_controls = next;
-    g_controls_initialized = true;
-    for (ps5vol::PadState &p : g_pads)
-      p = ps5vol::PadState {};
-    LOG_INFO("ps5vol-ui: controls modifier=0x%x axis=%s",
-             g_controls.modifier_mask, axis_name(g_controls.axis));
+  pthread_mutex_lock(&g_state_mu);
+  g_controls = next;
+  ++g_controls_gen;
+  pthread_mutex_unlock(&g_state_mu);
+  LOG_INFO("ps5vol-ui: controls modifier=0x%x axis=%s",
+           g_controls.modifier_mask, axis_name(g_controls.axis));
+}
+
+void *config_watcher_thread(void *) {
+  for (;;) {
+    sleep(kConfigPollSec);
+    ps5vol::Controls next;
+    load_controls(next);
+    bool changed = false;
+    uint32_t mask = 0;
+    ps5vol::Axis axis = ps5vol::Axis::RightY;
+    pthread_mutex_lock(&g_state_mu);
+    if (next.modifier_mask != g_controls.modifier_mask ||
+        next.axis != g_controls.axis) {
+      g_controls = next;
+      ++g_controls_gen;
+      mask = g_controls.modifier_mask;
+      axis = g_controls.axis;
+      changed = true;
+    }
+    pthread_mutex_unlock(&g_state_mu);
+    if (changed)
+      LOG_INFO("ps5vol-ui: controls modifier=0x%x axis=%s", mask,
+               axis_name(axis));
   }
+  return nullptr;
 }
 
 GamePadData GetData_hook(int device_index) {
-  static uint32_t g_prev_raw_buttons = 0;
   const GamePadData d = g_get_data(device_index);
   const int64_t now = monotonic_ms();
-  refresh_controls(now, false);
 
+  ps5vol::Controls controls;
+  uint32_t gen = 0;
+  pthread_mutex_lock(&g_state_mu);
+  controls = g_controls;
+  gen = g_controls_gen;
+  pthread_mutex_unlock(&g_state_mu);
+
+  pthread_mutex_lock(&g_hook_mu);
   if (device_index == 0) {
     const uint32_t raw =
         static_cast<uint32_t>(d.Buttons) & ps5vol::kSupportedMask;
@@ -239,13 +262,18 @@ GamePadData GetData_hook(int device_index) {
   }
 
   if (device_index >= 0 && device_index < 4) {
+    if (g_pads_gen[device_index] != gen) {
+      g_pads[device_index] = ps5vol::PadState{};
+      g_pads_gen[device_index] = gen;
+    }
     char events[4];
     const int n = ps5vol::pad_update(
-        g_pads[device_index], static_cast<uint32_t>(d.Buttons), g_controls,
+        g_pads[device_index], static_cast<uint32_t>(d.Buttons), controls,
         d.AnalogRightY, d.AnalogLeftY, now, events);
     for (int i = 0; i < n; ++i)
       send_event(events[i]);
   }
+  pthread_mutex_unlock(&g_hook_mu);
   return d;
 }
 
@@ -282,17 +310,15 @@ MonoImage *load_assembly(pid_t pid, const char *dll) {
     return nullptr;
   }
   MonoImage *image = mono_assembly_get_image(assembly);
-  if (!image)
-    LOG_ERROR("ps5vol-ui: cannot get image for %s", path);
+  if (!image) LOG_ERROR("ps5vol-ui: cannot get image for %s", path);
   return image;
 }
 
 bool install_pad_hook() {
   MonoImage *core = load_assembly(getpid(), "Sce.PlayStation.Core.dll");
-  if (!core)
-    return false;
-  MonoClass *gamepad = mono_class_from_name(core, "Sce.PlayStation.Core.Input",
-                                            "GamePad");
+  if (!core) return false;
+  MonoClass *gamepad =
+      mono_class_from_name(core, "Sce.PlayStation.Core.Input", "GamePad");
   if (!gamepad) {
     LOG_ERROR("ps5vol-ui: GamePad class not found");
     return false;
@@ -331,10 +357,9 @@ int main(int argc, char const *argv[]) {
     if (auth.old_authid == 0)
       LOG_WARN("ps5vol-ui: authid elevation failed for pid=%d", (int)pid);
 
-    refresh_controls(monotonic_ms(), true);
+    load_initial_controls();
 
-    if (!resolve_symbols(pid))
-      return -1;
+    if (!resolve_symbols(pid)) return -1;
 
     Root_Domain = mono_get_root_domain();
     if (!Root_Domain) {
@@ -344,12 +369,19 @@ int main(int argc, char const *argv[]) {
     if (!mono_thread_attach(Root_Domain))
       LOG_WARN("ps5vol-ui: mono_thread_attach returned null");
 
-    if (!install_pad_hook())
-      return -1;
+    if (!install_pad_hook()) return -1;
   }
 
   (void)onion_ready_signal_pid(kReadyMarker, pid);
   LOG_INFO("ps5vol-ui: watcher online pid=%d port=%u", (int)pid, kEventPort);
+  pthread_t config_thread;
+  if (pthread_create(&config_thread, nullptr, config_watcher_thread, nullptr) ==
+      0) {
+    pthread_detach(config_thread);
+  } else {
+    LOG_WARN(
+        "ps5vol-ui: config watcher thread failed; controls will stay fixed");
+  }
   while (true)
     sleep(kKeepAliveSleepSec);
 }

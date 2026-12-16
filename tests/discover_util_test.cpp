@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "discover_util.hpp"
+#include <cassert>
+#include <cstdio>
+#include <string>
+
+using namespace ps5vol::discover;
+
+int main() {
+  std::string ip, path;
+  int port = 0;
+  assert(parse_http_url("http://192.168.1.50:49152/desc.xml", ip, port, path));
+  assert(ip == "192.168.1.50" && port == 49152 && path == "/desc.xml");
+  assert(parse_http_url("HTTP://10.0.0.2/", ip, port, path));
+  assert(ip == "10.0.0.2" && port == 80 && path == "/");
+  assert(parse_http_url("http://10.0.0.2", ip, port, path));
+  assert(ip == "10.0.0.2" && port == 80 && path == "/");
+  assert(!parse_http_url("http://127.0.0.1/x", ip, port, path));
+  assert(!parse_http_url("http://169.254.1.2/x", ip, port, path));
+  assert(!parse_http_url("http://0.1.2.3/x", ip, port, path));
+  assert(!parse_http_url("http://240.0.0.1/x", ip, port, path));
+  assert(!parse_http_url("https://192.168.1.50/x", ip, port, path));
+  assert(!parse_http_url("http://192.168.1.50:0/x", ip, port, path));
+  assert(!parse_http_url("http://192.168.1.50:99999/x", ip, port, path));
+  assert(!parse_http_url("http://192.168.1.50:abc/x", ip, port, path));
+  assert(!parse_http_url("http://evil.example/x", ip, port, path));
+
+  std::string loc;
+  assert(extract_header(
+      "HTTP/1.1 200 OK\r\nLOCATION: http://10.0.0.2:1234/d\r\n\r\n", "location",
+      loc));
+  assert(loc == "http://10.0.0.2:1234/d");
+  assert(!extract_header("HTTP/1.1 200 OK\r\n\r\n", "location", loc));
+
+  assert(http_status_is_200("HTTP/1.1 200 OK\r\n"));
+  assert(http_status_is_200("HTTP/1.0 200"));
+  assert(http_status_is_200("http/1.1 200"));
+  assert(!http_status_is_200("HTTP/1.1 2000 OK"));
+  assert(!http_status_is_200("HTTP/1.1 404 Not Found"));
+  assert(!http_status_is_200("ICY 200 OK"));
+  assert(!http_status_is_200(""));
+
+  assert(
+      xml_decode("a &lt; b &amp;&amp; c &gt; d &quot;x&quot; &apos;y&apos;") ==
+      "a < b && c > d \"x\" 'y'");
+  assert(xml_decode("&#39;&#x27;&#38;&#x1F600;") == "''&\xf0\x9f\x98\x80");
+  assert(xml_decode("&unknown; &#0; &#x110000; &#xD800;") ==
+         "&unknown; &#0; &#x110000; &#xD800;");
+  assert(xml_decode("plain") == "plain");
+
+  const std::string xml =
+      "<root><friendlyName xmlns=\"x\">Living &amp; Room</friendlyName>"
+      "<modelName>WiiM Amp</modelName>"
+      "<empty/><friendlyNameExtra>no</friendlyNameExtra></root>";
+  assert(xml_tag(xml, "friendlyName") == "Living & Room");
+  assert(xml_tag(xml, "modelName") == "WiiM Amp");
+  assert(xml_tag(xml, "empty").empty());
+  assert(xml_tag(xml, "missing").empty());
+  assert(xml_tag("<a><b>1</b></a>", "b") == "1");
+  assert(xml_tag("<friendlyName>bad", "friendlyName").empty());
+
+  printf("discover util tests passed\n");
+  return 0;
+}

@@ -16,6 +16,7 @@
  */
 #include "net_bridge.hpp"
 
+#include "button_table.hpp"
 #include "settings_util.hpp"
 
 #include <onion/log.h>
@@ -64,7 +65,7 @@ namespace {
 constexpr const char *kConfigPath = "/data/ps5vol/config.ini";
 constexpr uint16_t kEventPort = 39032;
 constexpr uint16_t kRawPort = 39033;
-constexpr uint32_t kRawSupportedMask = 0x0007ffffU; /* bits 0..18 */
+constexpr uint32_t kRawSupportedMask = ps5vol::kSupportedMask;
 constexpr int kDefaultVolumeStep = 1;
 constexpr int64_t kSyncIdleMs = 1000;
 constexpr int64_t kSyncMaxAgeMs = 1500;
@@ -78,11 +79,27 @@ int64_t monotonic_ms() {
   return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+struct ThrottleEntry {
+  const char *fmt = nullptr;
+  int64_t last = 0;
+};
+
 void log_throttled(int64_t now, const char *fmt, ...) {
-  static int64_t last_log = 0;
-  if (last_log != 0 && now - last_log < kErrorLogEveryMs)
+  static ThrottleEntry entries[16];
+  ThrottleEntry *slot = nullptr;
+  for (ThrottleEntry &e : entries) {
+    if (e.fmt == fmt) {
+      slot = &e;
+      break;
+    }
+    if (!e.fmt && !slot) slot = &e;
+  }
+  if (!slot) slot = &entries[0];
+  if (slot->fmt == fmt && slot->last != 0 &&
+      now - slot->last < kErrorLogEveryMs)
     return;
-  last_log = now;
+  slot->fmt = fmt;
+  slot->last = now;
   char buf[512];
   va_list ap;
   va_start(ap, fmt);
@@ -93,6 +110,7 @@ void log_throttled(int64_t now, const char *fmt, ...) {
 
 struct Config {
   char ip[64] = {};
+  char scheme[8] = "https";
   int step = kDefaultVolumeStep;
 };
 
@@ -111,11 +129,30 @@ int g_mute = -1;
 int64_t g_last_sync_ms = 0;
 int64_t g_last_attempt_ms = 0;
 bool g_synced = false;
+int g_last_event = 0;
+int64_t g_last_event_ms = 0;
+char g_last_error[160] = {};
+int64_t g_last_error_ms = 0;
+
+void set_last_error(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(g_last_error, sizeof(g_last_error), fmt, ap);
+  va_end(ap);
+  g_last_error_ms = monotonic_ms();
+}
+
+void note_event(char token, int64_t now) {
+  g_last_event = (unsigned char)token;
+  g_last_event_ms = now;
+}
 
 /* Snapshot read by the settings web server. */
 pthread_mutex_t g_snapshot_mu = PTHREAD_MUTEX_INITIALIZER;
-NetBridgeState g_snapshot {};
+NetBridgeState g_snapshot{};
 int64_t g_snapshot_sync_ms = 0;
+int64_t g_snapshot_event_ms = 0;
+int64_t g_snapshot_error_ms = 0;
 std::atomic_bool g_reload_requested{false};
 
 /* Raw primary-controller button capture from the watcher (UDP 39033). */
@@ -145,25 +182,32 @@ void update_raw_buttons(uint32_t mask, int64_t now) {
 }
 
 void publish_state() {
-  NetBridgeState next {};
+  NetBridgeState next{};
   snprintf(next.wiim_ip, sizeof(next.wiim_ip), "%s", g_cfg.ip);
+  snprintf(next.wiim_scheme, sizeof(next.wiim_scheme), "%s", g_cfg.scheme);
   next.volume_step = g_cfg.step;
   next.volume = g_vol;
   next.mute = g_mute;
   next.synced = g_synced;
+  next.last_event = g_last_event;
+  snprintf(next.last_error, sizeof(next.last_error), "%s", g_last_error);
   pthread_mutex_lock(&g_snapshot_mu);
   g_snapshot = next;
   g_snapshot_sync_ms = g_last_sync_ms;
+  g_snapshot_event_ms = g_last_event_ms;
+  g_snapshot_error_ms = g_last_error_ms;
   pthread_mutex_unlock(&g_snapshot_mu);
 }
 
 void http_reset();
 
 void apply_config(const Config &next) {
-  const bool ip_changed = !g_cfg_valid || strcmp(g_cfg.ip, next.ip) != 0;
+  const bool endpoint_changed = !g_cfg_valid ||
+                                strcmp(g_cfg.ip, next.ip) != 0 ||
+                                strcmp(g_cfg.scheme, next.scheme) != 0;
   g_cfg = next;
   g_cfg_valid = true;
-  if (ip_changed) {
+  if (endpoint_changed) {
     http_reset();
     g_synced = false;
     g_vol = -1;
@@ -192,32 +236,34 @@ bool valid_wiim_ip(const char *text) {
  * active configuration; returns false when no valid IPv4 address is found. */
 bool read_config(Config &out) {
   out.ip[0] = 0;
+  snprintf(out.scheme, sizeof(out.scheme), "https");
   out.step = kDefaultVolumeStep;
 
   const int fd = open(kConfigPath, O_RDONLY);
-  if (fd < 0)
-    return false;
+  if (fd < 0) return false;
   char buf[2048];
   const ssize_t n = read(fd, buf, sizeof(buf) - 1);
   close(fd);
-  if (n <= 0)
-    return false;
+  if (n <= 0) return false;
   buf[n] = 0;
 
   char *save = nullptr;
   for (char *line = strtok_r(buf, "\n", &save); line;
        line = strtok_r(nullptr, "\n", &save)) {
     char *text = trim(line);
-    if (*text == 0 || *text == '#' || *text == ';')
-      continue;
+    if (*text == 0 || *text == '#' || *text == ';') continue;
     char *eq = strchr(text, '=');
-    if (!eq)
-      continue;
+    if (!eq) continue;
     *eq = 0;
     char *key = trim(text);
     char *value = trim(eq + 1);
     if (strcmp(key, "wiim_ip") == 0) {
       snprintf(out.ip, sizeof(out.ip), "%s", value);
+    } else if (strcmp(key, "wiim_scheme") == 0) {
+      if (strcmp(value, "http") == 0)
+        snprintf(out.scheme, sizeof(out.scheme), "http");
+      else if (strcmp(value, "https") == 0)
+        snprintf(out.scheme, sizeof(out.scheme), "https");
     } else if (strcmp(key, "volume_step") == 0 || strcmp(key, "step") == 0) {
       char *end = nullptr;
       const long step = strtol(value, &end, 10);
@@ -255,12 +301,12 @@ void http_reset() {
 bool http_open() {
   int rc;
 
-  if (!g_cfg_valid)
-    return false;
+  if (!g_cfg_valid) return false;
 
   if (!g_net_inited) {
     if ((rc = sceNetInit()) != 0) {
-      log_throttled(monotonic_ms(), "sceNetInit rc=%d (0x%x)", rc, (unsigned)rc);
+      log_throttled(monotonic_ms(), "sceNetInit rc=%d (0x%x)", rc,
+                    (unsigned)rc);
       return false;
     }
     g_net_inited = true;
@@ -290,7 +336,9 @@ bool http_open() {
     g_http_ctx = -1;
     return false;
   }
-  if ((g_tmpl = sceHttpCreateTemplate(g_http_ctx, "ps5vol/1.0", 2, 1)) < 0) {
+  const bool use_tls = strcmp(g_cfg.scheme, "http") != 0;
+  if ((g_tmpl = sceHttpCreateTemplate(g_http_ctx, "ps5vol/1.0", 2,
+                                      use_tls ? 1 : 0)) < 0) {
     log_throttled(monotonic_ms(), "sceHttpCreateTemplate rc=%d (0x%x)", g_tmpl,
                   (unsigned)g_tmpl);
     g_tmpl = -1;
@@ -298,12 +346,16 @@ bool http_open() {
     return false;
   }
   (void)sceHttpSetResponseHeaderMaxSize(g_tmpl, 0x2000);
-  (void)sceHttpSetResolveTimeOut(g_tmpl, kHttpTimeoutUs);
-  (void)sceHttpSetConnectTimeOut(g_tmpl, kHttpTimeoutUs);
-  (void)sceHttpSetSendTimeOut(g_tmpl, kHttpTimeoutUs);
-  (void)sceHttpSetRecvTimeOut(g_tmpl, kHttpTimeoutUs);
-  if ((rc = sceHttpsSetSslCallback(g_tmpl, reinterpret_cast<void *>(ssl_accept_all),
-                                   nullptr)) < 0) {
+  bool timeout_failed = false;
+  timeout_failed |= sceHttpSetResolveTimeOut(g_tmpl, kHttpTimeoutUs) < 0;
+  timeout_failed |= sceHttpSetConnectTimeOut(g_tmpl, kHttpTimeoutUs) < 0;
+  timeout_failed |= sceHttpSetSendTimeOut(g_tmpl, kHttpTimeoutUs) < 0;
+  timeout_failed |= sceHttpSetRecvTimeOut(g_tmpl, kHttpTimeoutUs) < 0;
+  if (timeout_failed)
+    log_throttled(monotonic_ms(), "setting template timeouts failed");
+  if (use_tls &&
+      (rc = sceHttpsSetSslCallback(
+           g_tmpl, reinterpret_cast<void *>(ssl_accept_all), nullptr)) < 0) {
     log_throttled(monotonic_ms(), "sceHttpsSetSslCallback rc=%d (0x%x)", rc,
                   (unsigned)rc);
     http_reset();
@@ -311,7 +363,8 @@ bool http_open() {
   }
   char status_url[192];
   snprintf(status_url, sizeof(status_url),
-           "https://%s/httpapi.asp?command=getPlayerStatus", g_cfg.ip);
+           "%s://%s/httpapi.asp?command=getPlayerStatus", g_cfg.scheme,
+           g_cfg.ip);
   if ((g_conn = sceHttpCreateConnectionWithURL(g_tmpl, status_url, 0)) < 0) {
     log_throttled(monotonic_ms(), "sceHttpCreateConnectionWithURL rc=%d (0x%x)",
                   g_conn, (unsigned)g_conn);
@@ -319,10 +372,14 @@ bool http_open() {
     http_reset();
     return false;
   }
-  (void)sceHttpSetConnectTimeOut(g_conn, kHttpTimeoutUs);
-  (void)sceHttpSetSendTimeOut(g_conn, kHttpTimeoutUs);
-  (void)sceHttpSetRecvTimeOut(g_conn, kHttpTimeoutUs);
-  LOG_INFO("ps5vol-net: HTTP ready for %s (volume_step=%d)", g_cfg.ip, g_cfg.step);
+  bool conn_timeout_failed = false;
+  conn_timeout_failed |= sceHttpSetConnectTimeOut(g_conn, kHttpTimeoutUs) < 0;
+  conn_timeout_failed |= sceHttpSetSendTimeOut(g_conn, kHttpTimeoutUs) < 0;
+  conn_timeout_failed |= sceHttpSetRecvTimeOut(g_conn, kHttpTimeoutUs) < 0;
+  if (conn_timeout_failed)
+    log_throttled(monotonic_ms(), "setting connection timeouts failed");
+  LOG_INFO("ps5vol-net: HTTP ready for %s://%s (volume_step=%d)", g_cfg.scheme,
+           g_cfg.ip, g_cfg.step);
   return true;
 }
 
@@ -332,26 +389,30 @@ bool do_get(const char *command, char *body, size_t body_size, long *out_ms) {
   int rc, status = -1;
   int req;
   size_t used = 0;
-  struct timespec t0 {}, t1 {};
+  struct timespec t0 {
+  }, t1{};
   const int64_t now = monotonic_ms();
 
-  snprintf(url, sizeof(url), "https://%s/httpapi.asp?command=%s", g_cfg.ip,
-           command);
+  snprintf(url, sizeof(url), "%s://%s/httpapi.asp?command=%s", g_cfg.scheme,
+           g_cfg.ip, command);
   req = sceHttpCreateRequestWithURL(g_conn, 0, url, 0);
   if (req < 0) {
     log_throttled(now, "create request rc=%d (0x%x)", req, (unsigned)req);
+    set_last_error("create request rc=%d (0x%x)", req, (unsigned)req);
     return false;
   }
   clock_gettime(CLOCK_MONOTONIC, &t0);
   rc = sceHttpSendRequest(req, nullptr, 0);
   if (rc < 0) {
     log_throttled(now, "send %s rc=%d (0x%x)", command, rc, (unsigned)rc);
+    set_last_error("send %s rc=%d (0x%x)", command, rc, (unsigned)rc);
     sceHttpDeleteRequest(req);
     return false;
   }
   rc = sceHttpGetStatusCode(req, &status);
   if (rc < 0) {
     log_throttled(now, "status %s rc=%d (0x%x)", command, rc, (unsigned)rc);
+    set_last_error("status %s rc=%d (0x%x)", command, rc, (unsigned)rc);
     sceHttpDeleteRequest(req);
     return false;
   }
@@ -359,21 +420,22 @@ bool do_get(const char *command, char *body, size_t body_size, long *out_ms) {
     rc = sceHttpReadData(req, body + used, body_size - used - 1);
     if (rc < 0) {
       log_throttled(now, "read %s rc=%d (0x%x)", command, rc, (unsigned)rc);
+      set_last_error("read %s rc=%d (0x%x)", command, rc, (unsigned)rc);
       sceHttpDeleteRequest(req);
       return false;
     }
-    if (rc == 0 || used >= body_size - 1)
-      break;
+    if (rc == 0 || used >= body_size - 1) break;
     used += (size_t)rc;
   }
   body[used] = 0;
   clock_gettime(CLOCK_MONOTONIC, &t1);
   if (out_ms)
-    *out_ms = (t1.tv_sec - t0.tv_sec) * 1000L +
-              (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+    *out_ms =
+        (t1.tv_sec - t0.tv_sec) * 1000L + (t1.tv_nsec - t0.tv_nsec) / 1000000L;
   sceHttpDeleteRequest(req);
   if (status < 200 || status >= 300) {
     log_throttled(now, "HTTP %d for %s body=%.80s", status, command, body);
+    set_last_error("HTTP %d for %s", status, command);
     return false;
   }
   return true;
@@ -383,8 +445,7 @@ int parse_int_field(const char *json, const char *name, int fallback) {
   char key[64];
   snprintf(key, sizeof(key), "\"%s\":\"", name);
   const char *p = strstr(json, key);
-  if (!p)
-    return fallback;
+  if (!p) return fallback;
   return atoi(p + strlen(key));
 }
 
@@ -392,16 +453,17 @@ bool sync_status(int64_t now) {
   char body[1024];
   long ms = 0;
   g_last_attempt_ms = now;
-  if (!do_get("getPlayerStatus", body, sizeof(body), &ms))
-    return false;
+  if (!do_get("getPlayerStatus", body, sizeof(body), &ms)) return false;
   const int vol = parse_int_field(body, "vol", -1);
   const int mute = parse_int_field(body, "mute", -1);
   if (vol < 0 || vol > 100 || (mute != 0 && mute != 1)) {
     log_throttled(now, "unexpected getPlayerStatus: %.160s", body);
+    set_last_error("unexpected getPlayerStatus: %.120s", body);
     return false;
   }
   if (!g_synced) {
-    LOG_INFO("ps5vol-net: initial state vol=%d mute=%d (%ld ms)", vol, mute, ms);
+    LOG_INFO("ps5vol-net: initial state vol=%d mute=%d (%ld ms)", vol, mute,
+             ms);
   } else if (vol != g_vol || mute != g_mute) {
     LOG_INFO("ps5vol-net: synced external change vol %d->%d mute %d->%d", g_vol,
              vol, g_mute, mute);
@@ -423,6 +485,7 @@ bool send_command(const char *command, int64_t now) {
   }
   if (body[0] != 'O' || body[1] != 'K') {
     log_throttled(now, "command %s answered %.60s", command, body);
+    set_last_error("command %s answered %.100s", command, body);
     http_reset();
     g_synced = false;
     return false;
@@ -431,8 +494,7 @@ bool send_command(const char *command, int64_t now) {
 }
 
 void process_event(char event, int64_t now) {
-  if (event != 'U' && event != 'D' && event != 'M')
-    return;
+  if (event != 'U' && event != 'D' && event != 'M') return;
 
   /* The watcher labels positive GamePadData.AnalogRightY as 'U'. Verified on
    * the console: positive Y is stick-DOWN. So its 'D' token (negative Y,
@@ -443,8 +505,7 @@ void process_event(char event, int64_t now) {
     event = 'U';
 
   if (g_conn < 0) {
-    if (!http_open())
-      return;
+    if (!http_open()) return;
     g_synced = false;
   }
   if (!g_synced || now - g_last_sync_ms > kSyncMaxAgeMs) {
@@ -459,8 +520,7 @@ void process_event(char event, int64_t now) {
   if (event == 'M') {
     const int target = g_mute ? 0 : 1;
     snprintf(cmd, sizeof(cmd), "setPlayerCmd:mute:%d", target);
-    if (!send_command(cmd, now))
-      return;
+    if (!send_command(cmd, now)) return;
     g_mute = target;
     g_last_sync_ms = now;
     LOG_INFO("ps5vol-net: mute -> %d", target);
@@ -469,20 +529,16 @@ void process_event(char event, int64_t now) {
 
   /* Volume up/down also unmutes, matching the usual TV remote behavior. */
   if (g_mute) {
-    if (!send_command("setPlayerCmd:mute:0", now))
-      return;
+    if (!send_command("setPlayerCmd:mute:0", now)) return;
     g_mute = 0;
   }
   const int old_vol = g_vol;
   int target = g_vol + (event == 'U' ? g_cfg.step : -g_cfg.step);
-  if (target < 0)
-    target = 0;
-  if (target > 100)
-    target = 100;
+  if (target < 0) target = 0;
+  if (target > 100) target = 100;
   if (target != g_vol) {
     snprintf(cmd, sizeof(cmd), "setPlayerCmd:vol:%d", target);
-    if (!send_command(cmd, now))
-      return;
+    if (!send_command(cmd, now)) return;
     g_vol = target;
   }
   g_last_sync_ms = now;
@@ -491,9 +547,8 @@ void process_event(char event, int64_t now) {
 
 int open_udp_on(uint16_t port) {
   int fd = socket(AF_INET, SOCK_DGRAM, 0);
-  if (fd < 0)
-    return -1;
-  sockaddr_in addr {};
+  if (fd < 0) return -1;
+  sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(port);
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -517,7 +572,8 @@ void *net_worker(void *) {
     sleep(2);
   }
   apply_config(initial);
-  LOG_INFO("ps5vol-net: WiiM at %s, volume_step=%d", g_cfg.ip, g_cfg.step);
+  LOG_INFO("ps5vol-net: WiiM at %s://%s, volume_step=%d", g_cfg.scheme,
+           g_cfg.ip, g_cfg.step);
 
   int udp = -1;
   while (udp < 0) {
@@ -544,13 +600,16 @@ void *net_worker(void *) {
     if (g_reload_requested.exchange(false)) {
       Config next;
       if (read_config(next)) {
-        const bool changed = !g_cfg_valid || strcmp(g_cfg.ip, next.ip) != 0 ||
-                             g_cfg.step != next.step;
+        const bool endpoint_changed = strcmp(g_cfg.ip, next.ip) != 0 ||
+                                      strcmp(g_cfg.scheme, next.scheme) != 0;
+        const bool changed =
+            !g_cfg_valid || endpoint_changed || g_cfg.step != next.step;
         if (changed) {
-          const bool ip_changed = strcmp(g_cfg.ip, next.ip) != 0;
           apply_config(next);
-          LOG_INFO("ps5vol-net: reloaded config: WiiM at %s, volume_step=%d%s",
-                   g_cfg.ip, g_cfg.step, ip_changed ? " (reconnecting)" : "");
+          LOG_INFO("ps5vol-net: reloaded config: WiiM at %s://%s, "
+                   "volume_step=%d%s",
+                   g_cfg.scheme, g_cfg.ip, g_cfg.step,
+                   endpoint_changed ? " (reconnecting)" : "");
         }
       } else {
         LOG_WARN("ps5vol-net: config reload rejected (invalid wiim_ip); "
@@ -559,7 +618,7 @@ void *net_worker(void *) {
       publish_state();
     }
 
-    struct pollfd pfds[2] {};
+    struct pollfd pfds[2]{};
     pfds[0].fd = udp;
     pfds[0].events = POLLIN;
     nfds_t nfds = 1;
@@ -574,8 +633,11 @@ void *net_worker(void *) {
       char buf[16];
       const ssize_t n = recv(udp, buf, sizeof(buf), 0);
       if (n > 0) {
-        for (ssize_t i = 0; i < n; ++i)
-          process_event(buf[i], monotonic_ms());
+        for (ssize_t i = 0; i < n; ++i) {
+          const int64_t event_now = monotonic_ms();
+          note_event(buf[i], event_now);
+          process_event(buf[i], event_now);
+        }
         publish_state();
       }
     }
@@ -583,11 +645,10 @@ void *net_worker(void *) {
       unsigned char packet[16];
       const ssize_t n = recv(raw, packet, sizeof(packet), 0);
       if (n >= 4) {
-        const uint32_t mask =
-            static_cast<uint32_t>(packet[0]) |
-            (static_cast<uint32_t>(packet[1]) << 8) |
-            (static_cast<uint32_t>(packet[2]) << 16) |
-            (static_cast<uint32_t>(packet[3]) << 24);
+        const uint32_t mask = static_cast<uint32_t>(packet[0]) |
+                              (static_cast<uint32_t>(packet[1]) << 8) |
+                              (static_cast<uint32_t>(packet[2]) << 16) |
+                              (static_cast<uint32_t>(packet[3]) << 24);
         update_raw_buttons(mask, monotonic_ms());
       }
     }
@@ -627,14 +688,22 @@ int net_bridge_start(void) {
 }
 
 void net_bridge_get_state(NetBridgeState *out) {
-  if (!out)
-    return;
+  if (!out) return;
   pthread_mutex_lock(&g_snapshot_mu);
   NetBridgeState state = g_snapshot;
   const int64_t sync_ms = g_snapshot_sync_ms;
+  const int64_t event_ms = g_snapshot_event_ms;
+  const int64_t error_ms = g_snapshot_error_ms;
   pthread_mutex_unlock(&g_snapshot_mu);
+  const int64_t now = monotonic_ms();
   state.last_sync_age_ms =
-      (state.synced && sync_ms > 0) ? (long long)(monotonic_ms() - sync_ms) : -1;
+      (state.synced && sync_ms > 0) ? (long long)(now - sync_ms) : -1;
+  state.last_event_age_ms = (state.last_event != 0 && event_ms > 0)
+                                ? (long long)(now - event_ms)
+                                : -1;
+  state.last_error_age_ms = (state.last_error[0] != 0 && error_ms > 0)
+                                ? (long long)(now - error_ms)
+                                : -1;
   *out = state;
 }
 
@@ -643,9 +712,8 @@ void net_bridge_request_reload(void) {
 }
 
 void net_bridge_get_raw_input(RawInputState *out) {
-  if (!out)
-    return;
-  RawInputState state {};
+  if (!out) return;
+  RawInputState state{};
   int64_t completed_ms = 0;
   pthread_mutex_lock(&g_raw_mu);
   state.current_mask = g_raw_current;
@@ -653,20 +721,17 @@ void net_bridge_get_raw_input(RawInputState *out) {
   state.completed_seq = g_raw_completed_seq;
   completed_ms = g_raw_completed_ms;
   pthread_mutex_unlock(&g_raw_mu);
-  state.completed_age_ms =
-      (state.completed_seq > 0 && completed_ms > 0)
-          ? (long long)(monotonic_ms() - completed_ms)
-          : -1;
+  state.completed_age_ms = (state.completed_seq > 0 && completed_ms > 0)
+                               ? (long long)(monotonic_ms() - completed_ms)
+                               : -1;
   *out = state;
 }
 
 bool net_bridge_send_event(char event) {
-  if (event != 'U' && event != 'D' && event != 'M')
-    return false;
+  if (event != 'U' && event != 'D' && event != 'M') return false;
   const int fd = socket(AF_INET, SOCK_DGRAM, 0);
-  if (fd < 0)
-    return false;
-  sockaddr_in addr {};
+  if (fd < 0) return false;
+  sockaddr_in addr{};
   addr.sin_family = AF_INET;
   addr.sin_port = htons(kEventPort);
   addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);

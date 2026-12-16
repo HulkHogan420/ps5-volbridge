@@ -1,5 +1,39 @@
 # Changelog
 
+## v1.6.0
+
+- Fixed concurrent settings saves racing on a fixed temp path and losing
+  read-modify-write changes; config saves are serialized, use a unique temp
+  file, and `fsync` before rename.
+- Settings config saving now preserves comments, blank lines and unknown keys
+  instead of rewriting the whole file.
+- Added a 5-second total HTTP request deadline (HTTP 408) so slow/incomplete
+  clients cannot hold the four settings-server slots indefinitely.
+- Tightened IPv4 validation: reject `0.0.0.0/8`, link-local `169.254.0.0/16`
+  and reserved `240.0.0.0/4` in both WiiM config and discovery.
+- Installer release downloads now fail closed when `SHA256SUMS` or a SHA-256
+  tool is missing or mismatched; added explicit `--allow-unverified`.
+- Moved ShellUI watcher config polling to a background thread and synchronized
+  hook/pad state with mutexes and a generation counter (no filesystem I/O on
+  the GamePad hook thread).
+- Added async-signal-safe crash logging, process-name verification for the host
+  duplicate-instance marker, per-message network log throttling, timeout-setup
+  logging, and shared raw button mask with the controller table.
+- Added plain-HTTP WiiM support via `wiim_scheme=https|http` (config + settings
+  page protocol selector; the HTTPS WiiM Amp Pro path remains the tested one).
+- Diagnostics now show watcher PID/injection failures, tile error text, last
+  controller event and last WiiM worker error/age, with status also exposed by
+  `/api/config`.
+- Discovery: numeric/hex XML entity decoding, tags with attributes/namespaces,
+  strict HTTP status parsing, and extracted host-testable parsing helpers.
+- Removed the legacy Media-tab tile opt-out/toggle code; the tile is strictly
+  automatic/restored at payload start.
+- Tests/CI: added config/discovery helper tests, a host-compiled
+  `settings_server` HTTP integration suite (routing, Host/PIN/CSRF, slowloris
+  deadline, throttle, concurrent saves), browserless settings-page JS behavior
+  tests, release checksum mock tests, clang-format config/check, SPDX headers,
+  updated pinned Actions and Node.js setup.
+
 ## v1.5.0
 
 - Fixed the WiiM HTTP worker never reopening its connection after an HTTP/TLS

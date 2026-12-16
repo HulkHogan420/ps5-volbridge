@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #include "settings_util.hpp"
 #include <cassert>
 #include <cstdio>
@@ -18,20 +19,27 @@ int main() {
   assert(url_decode("%zz") == "%zz");
 
   std::string v;
-  assert(form_get("wiim_ip=192.168.1.50&volume_step=2&new_pin=a%2Bb", "wiim_ip", v) &&
+  assert(form_get("wiim_ip=192.168.1.50&volume_step=2&new_pin=a%2Bb", "wiim_ip",
+                  v) &&
          v == "192.168.1.50");
-  assert(form_get("wiim_ip=192.168.1.50&volume_step=2&new_pin=a%2Bb", "new_pin", v) &&
+  assert(form_get("wiim_ip=192.168.1.50&volume_step=2&new_pin=a%2Bb", "new_pin",
+                  v) &&
          v == "a+b");
   assert(!form_get("volume_step=2", "wiim_ip", v));
 
   assert(valid_unicast_ipv4("192.168.1.50"));
   assert(valid_unicast_ipv4("10.0.0.20"));
   assert(!valid_unicast_ipv4("0.0.0.0"));
+  assert(!valid_unicast_ipv4("0.1.2.3"));
   assert(!valid_unicast_ipv4("127.0.0.1"));
+  assert(!valid_unicast_ipv4("169.254.1.1"));
   assert(!valid_unicast_ipv4("224.0.0.1"));
+  assert(!valid_unicast_ipv4("240.0.0.1"));
   assert(!valid_unicast_ipv4("255.255.255.255"));
   assert(!valid_unicast_ipv4("not-an-ip"));
   assert(!valid_lan_ipv4("169.254.1.1"));
+  assert(!valid_lan_ipv4("0.1.2.3"));
+  assert(!valid_lan_ipv4("240.0.0.1"));
   assert(valid_lan_ipv4("192.168.1.50"));
 
   assert(valid_pin("1234"));
@@ -46,10 +54,9 @@ int main() {
   assert(normalize_axis("d-pad") == "dpad");
   assert(normalize_axis("bogus").empty());
 
-  const std::string headers =
-      "Host: 192.168.1.50:8085\r\n"
-      "Origin: http://192.168.1.50:8085\r\n"
-      "Content-Length: 12\r\n\r\n";
+  const std::string headers = "Host: 192.168.1.50:8085\r\n"
+                              "Origin: http://192.168.1.50:8085\r\n"
+                              "Content-Length: 12\r\n\r\n";
   assert(header_value(headers.data(), headers.size(), "host", v) &&
          v == "192.168.1.50:8085");
   assert(header_value(headers.data(), headers.size(), "CONTENT-LENGTH", v) &&

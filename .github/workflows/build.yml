@@ -14,7 +14,7 @@ jobs:
   test-and-build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check version matches tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -26,9 +26,9 @@ jobs:
           }
 
       - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: "20"
+          node-version: "22"
 
       - name: Shellcheck scripts
         run: |
@@ -38,7 +38,42 @@ jobs:
           fi
           shellcheck install.sh build.sh test.sh
 
-      - name: Host unit tests, JS syntax check and installer test
+      - name: Check C++ formatting
+        run: |
+          if ! command -v clang-format >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y clang-format
+          fi
+          clang-format --dry-run --Werror \
+            upstream/source/fps_monitor/common/button_table.hpp \
+            upstream/source/fps_monitor/shellui/main.cpp \
+            upstream/source/fps_monitor/shellui/vol_watcher.hpp \
+            upstream/source/fps_monitor/source/main.cpp \
+            upstream/source/fps_monitor/source/net_bridge.hpp \
+            upstream/source/fps_monitor/source/net_bridge.cpp \
+            upstream/source/fps_monitor/source/settings_server.hpp \
+            upstream/source/fps_monitor/source/settings_server.cpp \
+            upstream/source/fps_monitor/source/settings_util.hpp \
+            upstream/source/fps_monitor/source/config_util.hpp \
+            upstream/source/fps_monitor/source/discover.hpp \
+            upstream/source/fps_monitor/source/discover.cpp \
+            upstream/source/fps_monitor/source/discover_util.hpp \
+            upstream/source/fps_monitor/source/home_tile.hpp \
+            upstream/source/fps_monitor/source/home_tile.cpp \
+            upstream/source/fps_monitor/source/home_tile_plan.hpp \
+            upstream/source/fps_monitor/source/json_util.hpp \
+            upstream/source/fps_monitor/source/runtime_status.hpp \
+            upstream/source/fps_monitor/source/version.hpp \
+            tests/pad_test.cpp \
+            tests/button_table_test.cpp \
+            tests/settings_util_test.cpp \
+            tests/config_util_test.cpp \
+            tests/discover_util_test.cpp \
+            tests/settings_server_test.cpp \
+            tests/home_tile_plan_test.cpp \
+            tests/json_util_test.cpp
+
+      - name: Host unit tests, JS checks and installer tests
         run: ./test.sh
 
       - name: Build builder image
@@ -54,7 +89,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ps5-volbridge-${{ github.sha }}
           path: |
@@ -70,7 +105,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ps5-volbridge-${{ github.sha }}
           path: release

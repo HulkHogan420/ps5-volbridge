@@ -2,22 +2,23 @@
  *
  * Serves a small self-contained page on port 8085 and a tiny JSON/form API:
  *   GET  /              -> embedded HTML page
- *   GET  /api/config    -> current applied config + live WiiM/watcher/tile status
- *   POST /api/config    -> form fields wiim_ip, volume_step, controls, PIN changes
- *   POST /api/volume    -> form field action=up|down|mute (quick test buttons)
- *   GET  /api/learn     -> latest raw primary-controller button state
+ *   GET  /api/config    -> current applied config + live WiiM/watcher/tile
+ * status POST /api/config    -> form fields wiim_ip, volume_step, controls, PIN
+ * changes POST /api/volume    -> form field action=up|down|mute (quick test
+ * buttons) GET  /api/learn     -> latest raw primary-controller button state
  *   GET  /api/logs      -> version + tails of the host/watcher/crash logs
  *   GET  /api/discover  -> SSDP-discovered WiiM/Linkplay devices (blocking)
  *
  * Saving writes /data/ps5vol/config.ini atomically and asks the network
- * worker to reload it. /api/ endpoints are gated by an optional settings PIN, requests
- * must carry an allowed Host header (IP literal or localhost), and POSTs with
- * an Origin/Referer must match http://<Host>. Intended for a trusted home LAN
- * only. One short-lived thread per connection, max 4 clients.
+ * worker to reload it. /api/ endpoints are gated by an optional settings PIN,
+ * requests must carry an allowed Host header (IP literal or localhost), and
+ * POSTs with an Origin/Referer must match http://<Host>. Intended for a trusted
+ * home LAN only. One short-lived thread per connection, max 4 clients.
  */
 #include "settings_server.hpp"
 
 #include "button_table.hpp"
+#include "config_util.hpp"
 #include "discover.hpp"
 #include "home_tile.hpp"
 #include "json_util.hpp"
@@ -31,6 +32,7 @@
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <strings.h>
 #include <sys/socket.h>
@@ -54,9 +56,29 @@ constexpr size_t kMaxHead = 8192;
 constexpr size_t kMaxBody = 4096;
 constexpr int kTimeoutSec = 5;
 constexpr int kMaxClients = 4;
-constexpr const char *kConfigPath = "/data/ps5vol/config.ini";
+#ifdef PS5VOL_HOST_TESTS
+constexpr int64_t kRequestDeadlineMs = 500;
+#else
+constexpr int64_t kRequestDeadlineMs = 5000;
+#endif
+
+inline const char *config_path() {
+#ifdef PS5VOL_HOST_TESTS
+  const char *p = getenv("PS5VOL_CONFIG_PATH");
+  return (p && *p) ? p : "/tmp/ps5vol-settings-test.ini";
+#else
+  return "/data/ps5vol/config.ini";
+#endif
+}
 
 std::atomic<int> g_clients{0};
+int g_port = kPort;
+pthread_mutex_t g_config_mu = PTHREAD_MUTEX_INITIALIZER;
+
+struct ConfigGuard {
+  ConfigGuard() { pthread_mutex_lock(&g_config_mu); }
+  ~ConfigGuard() { pthread_mutex_unlock(&g_config_mu); }
+};
 
 constexpr const char kPage[] = R"PS5VOLPAGE(<!doctype html>
 <html lang="en">
@@ -129,6 +151,11 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     <h2>Settings</h2>
     <label for="wiim_ip">WiiM IP address</label>
     <input id="wiim_ip" name="wiim_ip" type="text" inputmode="decimal" placeholder="192.168.1.50" required>
+    <label for="wiim_scheme">WiiM connection protocol</label>
+    <select id="wiim_scheme" name="wiim_scheme">
+      <option value="https">HTTPS (default; tested WiiM Amp Pro)</option>
+      <option value="http">HTTP (some other Linkplay devices)</option>
+    </select>
     <button type="button" id="discover_btn" class="secondary-btn">Discover WiiM on LAN</button>
     <div id="discover_msg" class="fine">Finds WiiM/Linkplay devices on the local network.</div>
     <div id="discover_list" class="discover-list"></div>
@@ -148,7 +175,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     <label for="new_pin">Change settings PIN (optional)</label>
     <input id="new_pin" type="password" placeholder="Leave blank to keep current" autocomplete="new-password" maxlength="64">
     <label class="check" for="clear_pin"><input id="clear_pin" type="checkbox"> Remove PIN protection</label>
-    <p class="fine">A PIN is optional (4&ndash;64 visible characters, no spaces). When set, it is required for the settings page API; it is not a PS5 login.</p>
+    <p class="fine">A PIN is optional (4&ndash;64 visible characters, no spaces; use at least 6 characters for better security). When set, it is required for the settings page API; it is not a PS5 login.</p>
     <p class="fine" id="pin_state">PIN protection: checking...</p>
     <button id="save" type="submit">Save &amp; apply</button>
     <div class="row">
@@ -177,6 +204,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     <h2>Diagnostics</h2>
     <p class="fine">Version <strong id="version">...</strong> &middot; logs may contain local IP addresses; share with care.</p>
     <p class="fine" id="runtime_status">Watcher: checking &middot; Tile: checking</p>
+    <p class="fine" id="activity_status">Last event: checking &middot; Last WiiM error: checking</p>
     <div class="row">
       <button type="button" id="logs_btn" class="secondary-btn">Show logs</button>
       <button type="button" id="logs_refresh_btn" class="secondary-btn" hidden>Refresh logs</button>
@@ -189,6 +217,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
 <script>
 (function () {
   var ipEl = document.getElementById('wiim_ip');
+  var schemeEl = document.getElementById('wiim_scheme');
   var stepEl = document.getElementById('volume_step');
   var modEl = document.getElementById('control_modifier');
   var modBtn = document.getElementById('modifier_btn');
@@ -212,6 +241,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   var pinMsg = document.getElementById('pin_msg');
   var diagnosticsCard = document.getElementById('diagnostics_card');
   var runtimeEl = document.getElementById('runtime_status');
+  var activityEl = document.getElementById('activity_status');
   var pinStateEl = document.getElementById('pin_state');
   var volDownBtn = document.getElementById('vol_down_btn');
   var volUpBtn = document.getElementById('vol_up_btn');
@@ -358,12 +388,33 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     });
   }
 
+  function eventLabel(code) {
+    if (code === 85) return 'volume down';
+    if (code === 68) return 'volume up';
+    if (code === 77) return 'mute';
+    return '';
+  }
+
+  function ageText(ms) {
+    if (typeof ms !== 'number' || ms < 0) return '';
+    return ' (' + Math.round(ms / 1000) + 's ago)';
+  }
+
   function renderRuntime(j) {
     watcherOnline = !!j.watcher_online;
+    var watcherText = watcherOnline ? 'online' : 'offline';
+    if (!watcherOnline && j.inject_gave_up) watcherText += ' (injection stopped)';
+    else if (!watcherOnline && j.inject_failures > 0)
+      watcherText += ' (inject failures: ' + j.inject_failures + ')';
     var tileText = j.tile_busy ? (j.tile_on ? 'adding' : 'removing')
                                : (j.tile_on ? 'installed' : 'not installed');
-    runtimeEl.textContent = 'Watcher: ' + (watcherOnline ? 'online' : 'offline') +
-      ' \u00b7 Tile: ' + tileText;
+    if (j.tile_error) tileText += ' - ' + j.tile_error;
+    runtimeEl.textContent = 'Watcher: ' + watcherText + ' \u00b7 Tile: ' + tileText;
+
+    var ev = eventLabel(j.last_event);
+    var evText = ev ? ev + ageText(j.last_event_age_ms) : 'none';
+    var errText = j.last_error ? j.last_error + ageText(j.last_error_age_ms) : 'none';
+    activityEl.textContent = 'Last event: ' + evText + ' \u00b7 Last WiiM error: ' + errText;
   }
 
   function load(forceFields) {
@@ -385,6 +436,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       renderRuntime(j);
       if (!listening && (forceFields || !dirty)) {
         ipEl.value = j.wiim_ip || '';
+        schemeEl.value = j.wiim_scheme === 'http' ? 'http' : 'https';
         stepEl.value = j.volume_step || 1;
         setModifierValue(j.control_modifier || 'r3');
         axisEl.value = j.control_axis || 'right_y';
@@ -465,6 +517,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   function validateForm() {
     if (listening) stopLearning(LEARN_HINT);
     var ip = ipEl.value.trim();
+    var scheme = schemeEl.value === 'http' ? 'http' : 'https';
     var step = stepEl.value.trim();
     var modifier = modEl.value || 'r3';
     var axis = axisEl.value;
@@ -490,7 +543,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       showMsg('New PIN must be 4-64 visible characters with no spaces.', 'bad');
       return null;
     }
-    return { ip: ip, step: step, modifier: modifier, axis: axis,
+    return { ip: ip, scheme: scheme, step: step, modifier: modifier, axis: axis,
              newPin: newPin, clearPin: clearPin };
   }
 
@@ -500,6 +553,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         wiim_ip: data.ip,
+        wiim_scheme: data.scheme,
         volume_step: data.step,
         control_modifier: data.modifier,
         control_axis: data.axis,
@@ -685,6 +739,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
 
   function markDirty() { dirty = true; showMsg(''); }
   ipEl.addEventListener('input', markDirty);
+  schemeEl.addEventListener('change', markDirty);
   stepEl.addEventListener('input', markDirty);
   axisEl.addEventListener('change', markDirty);
   modBtn.addEventListener('click', startLearning);
@@ -746,6 +801,8 @@ const char *reason(int code) {
     return "Not Found";
   case 405:
     return "Method Not Allowed";
+  case 408:
+    return "Request Timeout";
   case 413:
     return "Payload Too Large";
   case 429:
@@ -762,10 +819,8 @@ const char *reason(int code) {
 bool send_all(int fd, const char *p, size_t n) {
   while (n > 0) {
     const ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
-    if (w < 0 && errno == EINTR)
-      continue;
-    if (w <= 0)
-      return false;
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) return false;
     p += w;
     n -= (size_t)w;
   }
@@ -819,65 +874,95 @@ using ps5vol::web::url_decode;
 using ps5vol::web::valid_pin;
 using ps5vol::web::valid_unicast_ipv4;
 
+std::string read_config_text() {
+  std::string out;
+  const int fd = open(config_path(), O_RDONLY);
+  if (fd < 0) return out;
+  char buf[1024];
+  while (out.size() < 16384) {
+    const ssize_t n = read(fd, buf, sizeof(buf));
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    out.append(buf, (size_t)n);
+  }
+  close(fd);
+  return out;
+}
+
 /* Reads the control settings from config.ini, falling back to the defaults. */
 void read_control_settings(std::string &modifier, std::string &axis) {
   modifier = "r3";
   axis = "right_y";
-  const int fd = open(kConfigPath, O_RDONLY);
-  if (fd < 0)
-    return;
-  char buf[2048];
-  const ssize_t n = read(fd, buf, sizeof(buf) - 1);
-  close(fd);
-  if (n <= 0)
-    return;
-  buf[n] = 0;
+  const std::string text = read_config_text();
+  if (text.empty()) return;
+  char buf[16385];
+  const size_t copy =
+      text.size() < sizeof(buf) - 1 ? text.size() : sizeof(buf) - 1;
+  memcpy(buf, text.data(), copy);
+  buf[copy] = 0;
   char *save = nullptr;
   for (char *line = strtok_r(buf, "\n", &save); line;
        line = strtok_r(nullptr, "\n", &save)) {
-    std::string text(line);
-    const size_t eq = text.find('=');
-    if (eq == std::string::npos)
-      continue;
-    std::string key = text.substr(0, eq);
-    std::string value = text.substr(eq + 1);
+    std::string item(line);
+    const size_t eq = item.find('=');
+    if (eq == std::string::npos) continue;
+    std::string key = item.substr(0, eq);
+    std::string value = item.substr(eq + 1);
     trim_string(key);
     if (key == "control_modifier") {
       const std::string m = canonical_modifier(value);
-      if (!m.empty())
-        modifier = m;
+      if (!m.empty()) modifier = m;
     } else if (key == "control_axis") {
       const std::string a = normalize_axis(value);
-      if (!a.empty())
-        axis = a;
+      if (!a.empty()) axis = a;
     }
+  }
+}
+
+void read_wiim_scheme(std::string &scheme) {
+  scheme = "https";
+  const std::string text = read_config_text();
+  if (text.empty()) return;
+  char buf[16385];
+  const size_t copy =
+      text.size() < sizeof(buf) - 1 ? text.size() : sizeof(buf) - 1;
+  memcpy(buf, text.data(), copy);
+  buf[copy] = 0;
+  char *save = nullptr;
+  for (char *line = strtok_r(buf, "\n", &save); line;
+       line = strtok_r(nullptr, "\n", &save)) {
+    std::string item(line);
+    const size_t eq = item.find('=');
+    if (eq == std::string::npos) continue;
+    std::string key = item.substr(0, eq);
+    std::string value = item.substr(eq + 1);
+    trim_string(key);
+    trim_string(value);
+    if (key == "wiim_scheme" && (value == "http" || value == "https"))
+      scheme = value;
   }
 }
 
 /* Reads the optional settings_pin key from config.ini ("" when unset). */
 void read_settings_pin(std::string &pin) {
   pin.clear();
-  const int fd = open(kConfigPath, O_RDONLY);
-  if (fd < 0)
-    return;
-  char buf[2048];
-  const ssize_t n = read(fd, buf, sizeof(buf) - 1);
-  close(fd);
-  if (n <= 0)
-    return;
-  buf[n] = 0;
+  const std::string text = read_config_text();
+  if (text.empty()) return;
+  char buf[16385];
+  const size_t copy =
+      text.size() < sizeof(buf) - 1 ? text.size() : sizeof(buf) - 1;
+  memcpy(buf, text.data(), copy);
+  buf[copy] = 0;
   char *save = nullptr;
   for (char *line = strtok_r(buf, "\n", &save); line;
        line = strtok_r(nullptr, "\n", &save)) {
-    std::string text(line);
-    const size_t eq = text.find('=');
-    if (eq == std::string::npos)
-      continue;
-    std::string key = text.substr(0, eq);
+    std::string item(line);
+    const size_t eq = item.find('=');
+    if (eq == std::string::npos) continue;
+    std::string key = item.substr(0, eq);
     trim_string(key);
-    if (key != "settings_pin")
-      continue;
-    std::string value = text.substr(eq + 1);
+    if (key != "settings_pin") continue;
+    std::string value = item.substr(eq + 1);
     trim_string(value);
     if (valid_pin(value)) {
       pin = value;
@@ -886,58 +971,54 @@ void read_settings_pin(std::string &pin) {
   }
 }
 
-bool write_config(const std::string &ip, int step, const std::string &modifier,
-                  const std::string &axis, const std::string &pin) {
-  (void)mkdir("/data/ps5vol", 0777);
-  const char *tmp = "/data/ps5vol/config.ini.tmp";
-  const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-  if (fd < 0)
-    return false;
+bool write_config(const std::string &ip, int step, const std::string &scheme,
+                  const std::string &modifier, const std::string &axis,
+                  const std::string &pin) {
+  const std::string path = config_path();
+  const size_t slash = path.rfind('/');
+  if (slash != std::string::npos && slash > 0)
+    (void)mkdir(path.substr(0, slash).c_str(), 0777);
+
+  ps5vol::web::ConfigValues values;
+  values.wiim_ip = ip;
+  values.volume_step = step;
+  values.wiim_scheme = scheme;
+  values.control_modifier = modifier;
+  values.control_axis = axis;
+  values.settings_pin = pin;
+  const std::string out =
+      ps5vol::web::render_config(read_config_text(), values);
+  if (out.size() > 16384) return false;
+
+  static std::atomic<unsigned> seq{0};
+  char tmp[640] = {};
+  int fd = -1;
+  for (int attempt = 0; attempt < 4 && fd < 0; ++attempt) {
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%d.%u", path.c_str(), (int)getpid(),
+             seq.fetch_add(1));
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0 && errno != EEXIST) return false;
+  }
+  if (fd < 0) return false;
   (void)fchmod(fd, 0600);
-  char out[768];
-  int n;
-  if (pin.empty()) {
-    n = snprintf(out, sizeof(out),
-                 "# PS5 Volume Bridge configuration\n"
-                 "wiim_ip=%s\n"
-                 "volume_step=%d\n"
-                 "control_modifier=%s\n"
-                 "control_axis=%s\n",
-                 ip.c_str(), step, modifier.c_str(), axis.c_str());
-  } else {
-    n = snprintf(out, sizeof(out),
-                 "# PS5 Volume Bridge configuration\n"
-                 "wiim_ip=%s\n"
-                 "volume_step=%d\n"
-                 "control_modifier=%s\n"
-                 "control_axis=%s\n"
-                 "settings_pin=%s\n",
-                 ip.c_str(), step, modifier.c_str(), axis.c_str(), pin.c_str());
-  }
-  bool ok = n > 0 && (size_t)n < sizeof(out);
-  if (ok) {
-    size_t left = (size_t)n;
-    const char *p = out;
-    while (left > 0) {
-      const ssize_t w = write(fd, p, left);
-      if (w < 0 && errno == EINTR)
-        continue;
-      if (w <= 0) {
-        ok = false;
-        break;
-      }
-      p += w;
-      left -= (size_t)w;
+  bool ok = true;
+  size_t written = 0;
+  while (written < out.size()) {
+    const ssize_t w = write(fd, out.data() + written, out.size() - written);
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) {
+      ok = false;
+      break;
     }
+    written += (size_t)w;
   }
-  if (ok)
-    (void)fsync(fd);
-  close(fd);
+  if (ok && fsync(fd) != 0) ok = false;
+  if (close(fd) != 0) ok = false;
   if (!ok) {
     unlink(tmp);
     return false;
   }
-  if (rename(tmp, kConfigPath) != 0) {
+  if (rename(tmp, path.c_str()) != 0) {
     unlink(tmp);
     return false;
   }
@@ -945,42 +1026,58 @@ bool write_config(const std::string &ip, int step, const std::string &modifier,
 }
 
 void respond_config(int fd) {
-  NetBridgeState s {};
+  NetBridgeState s{};
   net_bridge_get_state(&s);
-  std::string modifier, axis, pin;
+  std::string modifier, axis, pin, scheme;
   read_control_settings(modifier, axis);
+  read_wiim_scheme(scheme);
   read_settings_pin(pin);
   const bool configured = s.wiim_ip[0] != 0;
   const bool synced = configured && s.synced;
-  const bool watcher_online = ps5vol::watcher_online_runtime();
+  const ps5vol::RuntimeStatus rt = ps5vol::runtime_status_get();
   const HomeTileState tile = home_tile_state();
-  char json[1200];
-  snprintf(json, sizeof(json),
-           "{\"version\":\"%s\",\"wiim_ip\":\"%s\",\"volume_step\":%d,"
-           "\"control_modifier\":\"%s\",\"control_axis\":\"%s\","
-           "\"pin_set\":%s,\"synced\":%s,\"volume\":%d,\"mute\":%s,"
-           "\"age_ms\":%lld,\"watcher_online\":%s,\"tile_on\":%s,"
-           "\"tile_busy\":%s}",
-           ps5vol::kVersion, configured ? s.wiim_ip : "",
+  char head[1024];
+  snprintf(head, sizeof(head),
+           "{\"version\":\"%s\",\"wiim_ip\":\"%s\",\"wiim_scheme\":\"%s\","
+           "\"volume_step\":%d,\"control_modifier\":\"%s\","
+           "\"control_axis\":\"%s\",\"pin_set\":%s,\"synced\":%s,"
+           "\"volume\":%d,\"mute\":%s,\"age_ms\":%lld,\"watcher_online\":%s,"
+           "\"watcher_pid\":%d,\"shell_pid\":%d,\"inject_failures\":%d,"
+           "\"inject_gave_up\":%s,\"tile_on\":%s,\"tile_busy\":%s,"
+           "\"tile_error\":\"",
+           ps5vol::kVersion, configured ? s.wiim_ip : "", scheme.c_str(),
            s.volume_step > 0 ? s.volume_step : 1, modifier.c_str(),
            axis.c_str(), pin.empty() ? "false" : "true",
            synced ? "true" : "false", synced ? s.volume : -1,
            (synced && s.mute) ? "true" : "false",
            synced ? s.last_sync_age_ms : -1LL,
-           watcher_online ? "true" : "false",
+           rt.watcher_online ? "true" : "false", rt.watcher_pid, rt.shell_pid,
+           rt.inject_failures, rt.inject_gave_up ? "true" : "false",
            tile.on ? "true" : "false", tile.busy ? "true" : "false");
-  respond_json(fd, 200, json);
+  std::string json(head);
+  json += ps5vol::json_escape(tile.error);
+  char tail[256];
+  snprintf(tail, sizeof(tail),
+           "\",\"last_event\":%d,\"last_event_age_ms\":%lld,"
+           "\"last_error\":\"",
+           s.last_event, s.last_event_age_ms);
+  json += tail;
+  json += ps5vol::json_escape(s.last_error);
+  snprintf(tail, sizeof(tail), "\",\"last_error_age_ms\":%lld}",
+           s.last_error_age_ms);
+  json += tail;
+  respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
 }
 
 void respond_learn(int fd) {
-  RawInputState s {};
+  RawInputState s{};
   net_bridge_get_raw_input(&s);
   char json[256];
   snprintf(json, sizeof(json),
            "{\"current_mask\":%u,\"chord_mask\":%u,"
            "\"completed_seq\":%llu,\"completed_age_ms\":%lld}",
-           s.current_mask, s.chord_mask,
-           (unsigned long long)s.completed_seq, s.completed_age_ms);
+           s.current_mask, s.chord_mask, (unsigned long long)s.completed_seq,
+           s.completed_age_ms);
   respond_json(fd, 200, json);
 }
 
@@ -988,8 +1085,7 @@ void respond_learn(int fd) {
  * Missing/unreadable files read as "". */
 std::string read_tail(const char *path, size_t max_bytes) {
   const int fd = open(path, O_RDONLY);
-  if (fd < 0)
-    return "";
+  if (fd < 0) return "";
   const off_t size = lseek(fd, 0, SEEK_END);
   if (size <= 0) {
     close(fd);
@@ -1005,18 +1101,15 @@ std::string read_tail(const char *path, size_t max_bytes) {
   size_t got = 0;
   while (got < out.size()) {
     const ssize_t n = read(fd, &out[got], out.size() - got);
-    if (n < 0 && errno == EINTR)
-      continue;
-    if (n <= 0)
-      break;
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
     got += (size_t)n;
   }
   close(fd);
   out.resize(got);
   if (start > 0) {
     const size_t nl = out.find('\n');
-    if (nl != std::string::npos)
-      out.erase(0, nl + 1);
+    if (nl != std::string::npos) out.erase(0, nl + 1);
   }
   return out;
 }
@@ -1050,8 +1143,7 @@ void respond_discover(int fd) {
 std::string build_page() {
   std::string buttons = "[";
   for (size_t i = 0; i < ps5vol::kButtonCount; ++i) {
-    if (i != 0)
-      buttons += ",";
+    if (i != 0) buttons += ",";
     char item[160];
     snprintf(item, sizeof(item), "{bit:0x%x,id:'%s',label:'%s'}",
              ps5vol::kButtons[i].bit, ps5vol::kButtons[i].id,
@@ -1062,14 +1154,14 @@ std::string build_page() {
   std::string page(kPage);
   const std::string marker = "__BUTTONS__";
   const size_t pos = page.find(marker);
-  if (pos != std::string::npos)
-    page.replace(pos, marker.size(), buttons);
+  if (pos != std::string::npos) page.replace(pos, marker.size(), buttons);
   return page;
 }
 
 void handle_post_config(int fd, const std::string &body) {
   std::string ip, step_text;
-  if (!form_get(body, "wiim_ip", ip) || !form_get(body, "volume_step", step_text)) {
+  if (!form_get(body, "wiim_ip", ip) ||
+      !form_get(body, "volume_step", step_text)) {
     respond_error(fd, 400, "missing wiim_ip or volume_step");
     return;
   }
@@ -1080,22 +1172,29 @@ void handle_post_config(int fd, const std::string &body) {
   char *end = nullptr;
   errno = 0;
   const long step = strtol(step_text.c_str(), &end, 10);
-  if (errno != 0 || end == step_text.c_str() || *end != 0 || step < 1 || step > 20) {
+  if (errno != 0 || end == step_text.c_str() || *end != 0 || step < 1 ||
+      step > 20) {
     respond_error(fd, 400, "volume_step must be an integer from 1 to 20");
     return;
   }
 
+  /* Serialize the read-modify-write of config.ini across client threads. */
+  ConfigGuard config_guard;
+
   /* Control fields are optional for older clients: keep the current values
    * when omitted. */
-  std::string current_modifier, current_axis;
+  std::string current_modifier, current_axis, current_scheme;
   read_control_settings(current_modifier, current_axis);
+  read_wiim_scheme(current_scheme);
   std::string modifier = current_modifier;
   std::string axis = current_axis;
-  std::string modifier_in, axis_in;
+  std::string scheme = current_scheme;
+  std::string modifier_in, axis_in, scheme_in;
   if (form_get(body, "control_modifier", modifier_in)) {
     modifier = canonical_modifier(modifier_in);
     if (modifier.empty()) {
-      respond_error(fd, 400, "control_modifier must be 1-4 valid buttons separated by +");
+      respond_error(
+          fd, 400, "control_modifier must be 1-4 valid buttons separated by +");
       return;
     }
   }
@@ -1106,9 +1205,18 @@ void handle_post_config(int fd, const std::string &body) {
       return;
     }
   }
+  if (form_get(body, "wiim_scheme", scheme_in)) {
+    trim_string(scheme_in);
+    if (scheme_in != "http" && scheme_in != "https") {
+      respond_error(fd, 400, "wiim_scheme must be http or https");
+      return;
+    }
+    scheme = scheme_in;
+  }
   if (modifier_conflicts_with_axis(modifier, axis)) {
-    respond_error(fd, 400,
-                  "control_modifier cannot use D-pad up/down with the D-pad axis");
+    respond_error(
+        fd, 400,
+        "control_modifier cannot use D-pad up/down with the D-pad axis");
     return;
   }
 
@@ -1124,20 +1232,21 @@ void handle_post_config(int fd, const std::string &body) {
     pin.clear();
   } else if (form_get(body, "new_pin", new_pin) && !new_pin.empty()) {
     if (!valid_pin(new_pin)) {
-      respond_error(fd, 400, "new_pin must be 4-64 visible characters without spaces");
+      respond_error(fd, 400,
+                    "new_pin must be 4-64 visible characters without spaces");
       return;
     }
     pin = new_pin;
   }
 
-  if (!write_config(ip, (int)step, modifier, axis, pin)) {
+  if (!write_config(ip, (int)step, scheme, modifier, axis, pin)) {
     respond_error(fd, 500, "could not write config.ini");
     return;
   }
   net_bridge_request_reload();
-  LOG_INFO("ps5vol-web: config saved (wiim_ip=%s, volume_step=%ld, "
+  LOG_INFO("ps5vol-web: config saved (wiim=%s://%s, volume_step=%ld, "
            "modifier=%s, axis=%s, pin_set=%s)",
-           ip.c_str(), step, modifier.c_str(), axis.c_str(),
+           scheme.c_str(), ip.c_str(), step, modifier.c_str(), axis.c_str(),
            pin.empty() ? "no" : "yes");
   respond_json(fd, 200, "{\"ok\":true}");
 }
@@ -1169,8 +1278,7 @@ void handle_post_volume(int fd, const std::string &body) {
 /* Returns the body offset after the blank line, or 0 if headers are not
  * complete yet. */
 size_t find_header_end(const char *buf, size_t len) {
-  if (len < 4)
-    return 0;
+  if (len < 4) return 0;
   for (size_t i = 0; i + 3 < len; ++i) {
     if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' &&
         buf[i + 3] == '\n')
@@ -1180,7 +1288,7 @@ size_t find_header_end(const char *buf, size_t len) {
 }
 
 int64_t monotonic_ms() {
-  timespec ts {};
+  timespec ts{};
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
@@ -1189,7 +1297,11 @@ int64_t monotonic_ms() {
  * /api/config without one) are not counted; only supplied wrong values are. */
 constexpr int kPinMaxFailures = 5;
 constexpr int64_t kPinFailureWindowMs = 60 * 1000;
+#ifdef PS5VOL_HOST_TESTS
+constexpr int64_t kPinLockoutMs = 200;
+#else
 constexpr int64_t kPinLockoutMs = 15 * 1000;
+#endif
 
 struct PinThrottleEntry {
   bool used = false;
@@ -1205,17 +1317,14 @@ PinThrottleEntry *pin_entry_locked(uint32_t ip, bool create, int64_t now) {
   PinThrottleEntry *empty = nullptr;
   PinThrottleEntry *oldest = nullptr;
   for (PinThrottleEntry &e : g_pin_throttle) {
-    if (e.used && e.ip == ip)
-      return &e;
-    if (!e.used && !empty)
-      empty = &e;
+    if (e.used && e.ip == ip) return &e;
+    if (!e.used && !empty) empty = &e;
     if (e.used && (!oldest || e.window_start_ms < oldest->window_start_ms))
       oldest = &e;
   }
-  if (!create)
-    return nullptr;
+  if (!create) return nullptr;
   PinThrottleEntry *e = empty ? empty : oldest;
-  *e = PinThrottleEntry {};
+  *e = PinThrottleEntry{};
   e->used = true;
   e->ip = ip;
   e->window_start_ms = now;
@@ -1248,37 +1357,62 @@ void pin_record_failure(uint32_t ip, int64_t now) {
 void pin_record_success(uint32_t ip) {
   pthread_mutex_lock(&g_pin_throttle_mu);
   PinThrottleEntry *e = pin_entry_locked(ip, false, 0);
-  if (e)
-    *e = PinThrottleEntry {};
+  if (e) *e = PinThrottleEntry{};
   pthread_mutex_unlock(&g_pin_throttle_mu);
 }
 
+/* Read at most len bytes before an absolute monotonic deadline.
+ * Returns -2 on timeout, -1 on error/EOF, otherwise bytes read. */
+ssize_t recv_with_deadline(int fd, char *buf, size_t len, int64_t deadline) {
+  for (;;) {
+    const int64_t left = deadline - monotonic_ms();
+    if (left <= 0) return -2;
+    pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    const int pr = poll(&pfd, 1, (int)(left > 1000 ? 1000 : left));
+    if (pr == 0) continue;
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      return -1;
+    }
+    const ssize_t n = recv(fd, buf, len, 0);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK))
+      continue;
+    return n <= 0 ? -1 : n;
+  }
+}
+
 void handle_connection(int fd) {
-  timeval tv {};
+  timeval tv{};
   tv.tv_sec = kTimeoutSec;
   (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
   (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
   uint32_t peer_ip = 0;
-  sockaddr_in peer {};
+  sockaddr_in peer{};
   socklen_t peer_len = sizeof(peer);
   if (getpeername(fd, reinterpret_cast<sockaddr *>(&peer), &peer_len) == 0 &&
       peer.sin_family == AF_INET)
     peer_ip = peer.sin_addr.s_addr;
 
+  const int64_t deadline = monotonic_ms() + kRequestDeadlineMs;
   char buf[kMaxHead + kMaxBody + 1];
   size_t got = 0;
   size_t header_end = 0;
 
   while (got < kMaxHead) {
-    const ssize_t n = recv(fd, buf + got, kMaxHead - got, 0);
-    if (n <= 0)
+    const ssize_t n =
+        recv_with_deadline(fd, buf + got, kMaxHead - got, deadline);
+    if (n == -2) {
+      respond_error(fd, 408, "request timeout");
       return;
+    }
+    if (n < 0) return;
     got += (size_t)n;
     buf[got] = 0;
     header_end = find_header_end(buf, got);
-    if (header_end != 0)
-      break;
+    if (header_end != 0) break;
   }
   if (header_end == 0) {
     respond_error(fd, 400, "bad request");
@@ -1288,7 +1422,8 @@ void handle_connection(int fd) {
   char method[16] = {}, target[256] = {}, version[16] = {};
   const size_t first_eol = (size_t)(strstr(buf, "\r\n") - buf);
   char first[320];
-  const size_t first_len = first_eol < sizeof(first) - 1 ? first_eol : sizeof(first) - 1;
+  const size_t first_len =
+      first_eol < sizeof(first) - 1 ? first_eol : sizeof(first) - 1;
   memcpy(first, buf, first_len);
   first[first_len] = 0;
   if (sscanf(first, "%15s %255s %15s", method, target, version) != 3 ||
@@ -1316,20 +1451,24 @@ void handle_connection(int fd) {
       return;
     }
     while (got - header_end < body_len) {
-      const ssize_t n = recv(fd, buf + got, header_end + body_len - got, 0);
-      if (n <= 0)
+      const ssize_t n = recv_with_deadline(
+          fd, buf + got, header_end + body_len - got, deadline);
+      if (n == -2) {
+        respond_error(fd, 408, "request timeout");
         return;
+      }
+      if (n < 0) return;
       got += (size_t)n;
     }
   }
   const size_t actual_body = (got > header_end) ? (got - header_end) : 0;
-  const size_t body_use = has_body_len && body_len < actual_body ? body_len : actual_body;
+  const size_t body_use =
+      has_body_len && body_len < actual_body ? body_len : actual_body;
   std::string body(buf + header_end, body_use);
   buf[header_end] = 0; /* null-terminate headers for line parsing */
 
   char *query = strchr(target, '?');
-  if (query)
-    *query = 0;
+  if (query) *query = 0;
 
   std::string host_header;
   if (!header_value(buf, header_end, "Host", host_header) ||
@@ -1357,8 +1496,7 @@ void handle_connection(int fd) {
       const bool supplied =
           header_value(buf, header_end, "X-PS5Vol-Pin", supplied_pin);
       if (!supplied || supplied_pin != configured_pin) {
-        if (supplied && !supplied_pin.empty())
-          pin_record_failure(peer_ip, now);
+        if (supplied && !supplied_pin.empty()) pin_record_failure(peer_ip, now);
         respond_error(fd, 401, "PIN required");
         return;
       }
@@ -1411,9 +1549,9 @@ void *server_thread(void *) {
     if (fd >= 0) {
       int one = 1;
       (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-      sockaddr_in addr {};
+      sockaddr_in addr{};
       addr.sin_family = AF_INET;
-      addr.sin_port = htons(kPort);
+      addr.sin_port = htons((uint16_t)g_port);
       addr.sin_addr.s_addr = htonl(INADDR_ANY);
       if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 ||
           listen(fd, 8) != 0) {
@@ -1422,17 +1560,17 @@ void *server_thread(void *) {
       }
     }
     if (fd < 0) {
-      LOG_WARN("ps5vol-web: cannot bind TCP %d errno=%d; retrying", kPort, errno);
+      LOG_WARN("ps5vol-web: cannot bind TCP %d errno=%d; retrying", g_port,
+               errno);
       sleep(2);
     }
   }
-  LOG_INFO("ps5vol-web: settings page on http://<PS5-IP>:%d/", kPort);
+  LOG_INFO("ps5vol-web: settings page on http://<PS5-IP>:%d/", g_port);
 
   for (;;) {
     const int client = accept(fd, nullptr, nullptr);
     if (client < 0) {
-      if (errno == EINTR)
-        continue;
+      if (errno == EINTR) continue;
       sleep(1);
       continue;
     }
@@ -1442,8 +1580,9 @@ void *server_thread(void *) {
       continue;
     }
     pthread_t thread;
-    if (pthread_create(&thread, nullptr, client_thread,
-                       reinterpret_cast<void *>(static_cast<intptr_t>(client))) == 0) {
+    if (pthread_create(
+            &thread, nullptr, client_thread,
+            reinterpret_cast<void *>(static_cast<intptr_t>(client))) == 0) {
       pthread_detach(thread);
     } else {
       g_clients.fetch_sub(1);
@@ -1455,6 +1594,13 @@ void *server_thread(void *) {
 } // namespace
 
 int settings_server_start(void) {
+#ifdef PS5VOL_HOST_TESTS
+  const char *port_env = getenv("PS5VOL_SETTINGS_PORT");
+  if (port_env && *port_env) {
+    const int port = atoi(port_env);
+    if (port > 0 && port <= 65535) g_port = port;
+  }
+#endif
   pthread_t thread;
   const int rc = pthread_create(&thread, nullptr, server_thread, nullptr);
   if (rc != 0) {
