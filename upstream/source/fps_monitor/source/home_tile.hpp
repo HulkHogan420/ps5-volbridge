@@ -1,5 +1,5 @@
-/* PS5 home-screen shortcut (title FPSM00001) that opens the settings web app
- * in the PS5 browser. Added at payload start unless the user turned it off.
+/* PS5 Media-tab shortcut (title VOLB00001) that opens the settings page in
+ * the PS5 browser. Added at payload start unless the user turned it off.
  * See home_tile.cpp.
  */
 #pragma once

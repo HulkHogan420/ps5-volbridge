@@ -1,7 +1,7 @@
-/* PS5 home-screen shortcut, added at payload start unless the user turned it
- * off: a registered app, FPSM00001, whose
- * sce_sys/param.json deeplinkUri opens the PS5 browser on the settings web
- * app (port 1994). Its folder is /data/fps-monitor/tile/FPSM00001/
+/* PS5 Media-tab shortcut, added at payload start unless the user turned it
+ * off: a registered app, VOLB00001, whose
+ * sce_sys/param.json deeplinkUri opens the PS5 browser on the settings page
+ * (port 8085). Its folder is /data/ps5vol/tile/VOLB00001/
  * (sce_sys/param.json, sce_sys/icon0.png, a placeholder eboot.bin).
  *
  * The registration is ported from ps5upload by phantomptr (GPL-3.0),
@@ -16,7 +16,7 @@
 #include "home_tile.hpp"
 
 #include "home_tile_plan.hpp"
-#include "web_server.hpp"
+#include "settings_server.hpp"
 
 #include <onion/log.h>
 
@@ -38,18 +38,18 @@
 #include <unistd.h>
 
 extern "C" {
-extern const uint8_t fps_monitor_tile_icon_start[];
-extern const uint8_t fps_monitor_tile_icon_end[];
+extern const uint8_t volbridge_tile_icon_start[];
+extern const uint8_t volbridge_tile_icon_end[];
 }
 
 pthread_mutex_t g_authid_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 namespace {
 
-#define TILE_PARENT "/data/fps-monitor/tile"
-#define TILE_DIR TILE_PARENT "/" FPSMON_TILE_ID
-#define TILE_USER_APP "/user/app/" FPSMON_TILE_ID
-#define TILE_APPMETA "/user/appmeta/" FPSMON_TILE_ID
+#define TILE_PARENT "/data/ps5vol/tile"
+#define TILE_DIR TILE_PARENT "/" VOLB_TILE_ID
+#define TILE_USER_APP "/user/app/" VOLB_TILE_ID
+#define TILE_APPMETA "/user/appmeta/" VOLB_TILE_ID
 
 /* Written after an add, deleted after a remove: the user wants the tile.
  * Outside the tile folder, which the nullfs exposes to Sony. */
@@ -57,11 +57,11 @@ constexpr const char *kMarker = TILE_PARENT "/registered";
 /* Written when the user turns the tile off, deleted when they turn it on:
  * without it, every payload start adds the tile. */
 constexpr const char *kOptOut = TILE_PARENT "/off";
-constexpr const char *kSystemEx = "/system_ex/app/" FPSMON_TILE_ID;
+constexpr const char *kSystemEx = "/system_ex/app/" VOLB_TILE_ID;
 /* ps5upload's tile tracker: mount.lnk under another name, because
  * ShadowMount+ releases the bind of any /user/app/<id>/mount.lnk within
  * seconds (measured by ps5upload on FW 13.60). */
-constexpr const char *kTracker = TILE_USER_APP "/fps-monitor.lnk";
+constexpr const char *kTracker = TILE_USER_APP "/volbridge.lnk";
 constexpr const char *kAppInstUtil =
     "/system/common/lib/libSceAppInstUtil.sprx";
 /* ps5upload SONY_API_POST_SLEEP_US: lets Sony's stub release its locks. */
@@ -70,7 +70,7 @@ constexpr uint64_t kShellCoreAuthid = 0x3800000000000010ULL;
 /* register_title_from_path refuses a folder without one; nothing runs it,
  * the deeplinkUri opens the browser. */
 constexpr char kEboot[] =
-    "fps-monitor-panel home-screen tile: opens the settings web app\n";
+    "PS5 Volume Bridge media tile: opens the settings page\n";
 
 /* ---- Sony's installer, resolved at first use (register_module_init_impl).
  * Not linked: ps5upload saw link-time imports of these sprx hang payload
@@ -99,7 +99,7 @@ pthread_once_t g_sony_once = PTHREAD_ONCE_INIT;
 void *sony_sym(void *lib, const char *name) {
   void *p = dlsym(lib, name);
   if (!p)
-    LOG_DEBUG("fps-monitor: home tile %s not exported on this firmware", name);
+    LOG_DEBUG("ps5vol: home tile %s not exported on this firmware", name);
   return p;
 }
 
@@ -108,7 +108,7 @@ void sony_init() {
   void *lib = dlopen(kAppInstUtil, RTLD_LAZY); // kept loaded for the process
   if (!lib) {
     const char *e = dlerror();
-    LOG_WARN("fps-monitor: home tile dlopen %s failed: %s", kAppInstUtil,
+    LOG_WARN("ps5vol: home tile dlopen %s failed: %s", kAppInstUtil,
              e ? e : "unknown");
     lib = RTLD_DEFAULT;
   }
@@ -120,7 +120,7 @@ void sony_init() {
       sony_sym(lib, "sceAppInstUtilAppUnInstall"));
   g_sony.init =
       reinterpret_cast<InitFn>(sony_sym(lib, "sceAppInstUtilInitialize"));
-  LOG_INFO("fps-monitor: home tile APIs: InstallTitleDir=%d InstallAll=%d "
+  LOG_INFO("ps5vol: home tile APIs: InstallTitleDir=%d InstallAll=%d "
            "UnInstall=%d Initialize=%d",
            g_sony.install_title_dir != nullptr, g_sony.install_all != nullptr,
            g_sony.uninstall != nullptr, g_sony.init != nullptr);
@@ -150,7 +150,7 @@ bool mkdir_p(const char *path, mode_t mode) {
       continue;
     buf[i] = '\0';
     if (mkdir(buf, mode) != 0 && errno != EEXIST) {
-      LOG_ERROR("fps-monitor: home tile mkdir %s failed errno=%d", buf, errno);
+      LOG_ERROR("ps5vol: home tile mkdir %s failed errno=%d", buf, errno);
       return false;
     }
     buf[i] = i < n ? '/' : '\0';
@@ -185,7 +185,7 @@ bool write_atomic(const char *path, const uint8_t *data, size_t len) {
   snprintf(tmp, sizeof(tmp), "%s.tmp", path);
   const int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0666);
   if (fd < 0) {
-    LOG_ERROR("fps-monitor: home tile open %s failed errno=%d", tmp, errno);
+    LOG_ERROR("ps5vol: home tile open %s failed errno=%d", tmp, errno);
     return false;
   }
   size_t done = 0;
@@ -201,7 +201,7 @@ bool write_atomic(const char *path, const uint8_t *data, size_t len) {
   ok = close(fd) == 0 && ok;
   if (ok && rename(tmp, path) == 0)
     return true;
-  LOG_ERROR("fps-monitor: home tile write %s failed errno=%d", path, errno);
+  LOG_ERROR("ps5vol: home tile write %s failed errno=%d", path, errno);
   unlink(tmp);
   return false;
 }
@@ -230,15 +230,15 @@ constexpr TileFile kStagedFiles[] = {
 
 /* Writes each file whose bytes differ. Files rewritten, or -1 (logged). */
 int sync_files(std::span<const TileFile> files) {
-  const std::string param = fpsmon::tile::param_json(kWebServerPort);
+  const std::string param = ps5vol::tile::param_json(kSettingsPort);
   const struct {
     const uint8_t *data;
     size_t len;
   } blobs[] = {
       {reinterpret_cast<const uint8_t *>(param.data()), param.size()},
-      {fps_monitor_tile_icon_start,
-       static_cast<size_t>(fps_monitor_tile_icon_end -
-                           fps_monitor_tile_icon_start)},
+      {volbridge_tile_icon_start,
+       static_cast<size_t>(volbridge_tile_icon_end -
+                           volbridge_tile_icon_start)},
       {reinterpret_cast<const uint8_t *>(kEboot), sizeof(kEboot) - 1},
   };
   int changed = 0;
@@ -281,7 +281,7 @@ bool remove_tree(const char *path, int depth = 0) {
 bool remove_logged(const char *path) {
   if (remove_tree(path))
     return true;
-  LOG_ERROR("fps-monitor: home tile delete %s failed errno=%d", path, errno);
+  LOG_ERROR("ps5vol: home tile delete %s failed errno=%d", path, errno);
   return false;
 }
 
@@ -311,42 +311,42 @@ int remount_rw(const char *mnt) {
 /* "" or what failed (logged). Clears any mount already there first. */
 std::string mount_nullfs() {
   if (mkdir("/system_ex/app", 0755) != 0 && errno != EEXIST) {
-    LOG_ERROR("fps-monitor: home tile mkdir /system_ex/app failed errno=%d",
+    LOG_ERROR("ps5vol: home tile mkdir /system_ex/app failed errno=%d",
               errno);
     return "could not create /system_ex/app";
   }
   int mk = mkdir(kSystemEx, 0755);
   if (mk != 0 && errno == EROFS) {
     if (remount_rw("/system_ex") == 0)
-      LOG_INFO("fps-monitor: home tile remounted read-only /system_ex rw");
+      LOG_INFO("ps5vol: home tile remounted read-only /system_ex rw");
     else
-      LOG_WARN("fps-monitor: home tile /system_ex is read-only and the rw "
+      LOG_WARN("ps5vol: home tile /system_ex is read-only and the rw "
                "remount failed errno=%d",
                errno);
     mk = mkdir(kSystemEx, 0755);
   }
   if (mk != 0 && errno != EEXIST) {
-    LOG_ERROR("fps-monitor: home tile mkdir %s failed errno=%d", kSystemEx,
+    LOG_ERROR("ps5vol: home tile mkdir %s failed errno=%d", kSystemEx,
               errno);
     return "could not create the mount point";
   }
   if (mount_live() && unmount(kSystemEx, 0) != 0 && errno != EINVAL &&
       errno != ENOENT && unmount(kSystemEx, MNT_FORCE) != 0 &&
       errno != EINVAL && errno != ENOENT) {
-    LOG_ERROR("fps-monitor: home tile unmount stale %s failed errno=%d",
+    LOG_ERROR("ps5vol: home tile unmount stale %s failed errno=%d",
               kSystemEx, errno);
     return "could not clear the old mount";
   }
   iovec iov[] = {iov_str("fstype"), iov_str("nullfs"), iov_str("from"),
                  iov_str(TILE_DIR), iov_str("fspath"), iov_str(kSystemEx)};
   if (nmount(iov, 6, 0) != 0) {
-    LOG_ERROR("fps-monitor: home tile nullfs mount %s failed errno=%d",
+    LOG_ERROR("ps5vol: home tile nullfs mount %s failed errno=%d",
               kSystemEx, errno);
     return "could not mount the tile folder";
   }
   /* The bind must surface eboot.bin; a mount without it fails at launch. */
-  if (access("/system_ex/app/" FPSMON_TILE_ID "/eboot.bin", F_OK) != 0) {
-    LOG_ERROR("fps-monitor: home tile mount at %s shows no eboot.bin",
+  if (access("/system_ex/app/" VOLB_TILE_ID "/eboot.bin", F_OK) != 0) {
+    LOG_ERROR("ps5vol: home tile mount at %s shows no eboot.bin",
               kSystemEx);
     (void)unmount(kSystemEx, MNT_FORCE);
     return "the tile mount shows no eboot.bin";
@@ -360,7 +360,7 @@ bool unmount_nullfs() {
     return true;
   if (unmount(kSystemEx, MNT_FORCE) == 0 || errno == EINVAL || errno == ENOENT)
     return true;
-  LOG_ERROR("fps-monitor: home tile unmount %s failed errno=%d", kSystemEx,
+  LOG_ERROR("ps5vol: home tile unmount %s failed errno=%d", kSystemEx,
             errno);
   return false;
 }
@@ -380,7 +380,7 @@ std::string add_tile() {
   if (fd >= 0)
     close(fd);
   if (!tracked) {
-    LOG_ERROR("fps-monitor: home tile write %s failed errno=%d", kTracker,
+    LOG_ERROR("ps5vol: home tile write %s failed errno=%d", kTracker,
               errno);
     (void)unmount_nullfs();
     return "could not write the tracking link";
@@ -388,7 +388,7 @@ std::string add_tile() {
   pthread_once(&g_sony_once, sony_init);
   if (!g_sony.install_title_dir && !g_sony.install_all) {
     /* ps5upload leaves the bind and the staged files: a retry reuses them. */
-    LOG_ERROR("fps-monitor: home tile: no app install API on this firmware "
+    LOG_ERROR("ps5vol: home tile: no app install API on this firmware "
               "(sceAppInstUtilAppInstallTitleDir / AppInstallAll)");
     return "this firmware has no app install API";
   }
@@ -397,14 +397,14 @@ std::string add_tile() {
   const char *api =
       g_sony.install_title_dir ? "AppInstallTitleDir" : "AppInstallAll";
   /* A hang inside Sony's installer leaves this as the last tile line. */
-  LOG_INFO("fps-monitor: home tile files staged and bound; calling %s", api);
+  LOG_INFO("ps5vol: home tile files staged and bound; calling %s", api);
   const int rc = g_sony.install_title_dir
-                     ? g_sony.install_title_dir(FPSMON_TILE_ID, "/user/app/",
+                     ? g_sony.install_title_dir(VOLB_TILE_ID, "/user/app/",
                                                 nullptr)
                      : g_sony.install_all(nullptr);
   usleep(kSonyPostSleepUs);
-  if (!fpsmon::tile::install_ok(rc)) {
-    LOG_ERROR("fps-monitor: home tile %s rc=%#x", api,
+  if (!ps5vol::tile::install_ok(rc)) {
+    LOG_ERROR("ps5vol: home tile %s rc=%#x", api,
               static_cast<unsigned>(rc));
     (void)unmount_nullfs(); // no app.db row: do not leak the bind
     return fmt("the console refused to install it (0x%08x)",
@@ -412,12 +412,12 @@ std::string add_tile() {
   }
   const int mfd = open(kMarker, O_WRONLY | O_CREAT | O_TRUNC, 0666);
   if (mfd < 0) {
-    LOG_ERROR("fps-monitor: home tile write %s failed errno=%d", kMarker,
+    LOG_ERROR("ps5vol: home tile write %s failed errno=%d", kMarker,
               errno);
     return "added, but could not save that it is on";
   }
   close(mfd);
-  LOG_INFO("fps-monitor: home tile %s added via %s rc=%#x", FPSMON_TILE_ID,
+  LOG_INFO("ps5vol: home tile %s added via %s rc=%#x", VOLB_TILE_ID,
            api, static_cast<unsigned>(rc));
   return "";
 }
@@ -427,22 +427,22 @@ std::string restore_tile() {
   const int changed = sync_files(kTileFiles);
   if (changed < 0)
     return "could not write the tile files";
-  switch (fpsmon::tile::startup_plan(changed > 0, mount_live())) {
-  case fpsmon::tile::Startup::None:
-    LOG_DEBUG("fps-monitor: home tile already bound this boot");
+  switch (ps5vol::tile::startup_plan(changed > 0, mount_live())) {
+  case ps5vol::tile::Startup::None:
+    LOG_DEBUG("ps5vol: home tile already bound this boot");
     return "";
-  case fpsmon::tile::Startup::Remount:
+  case ps5vol::tile::Startup::Remount:
     if (const std::string err = mount_nullfs(); err.empty()) {
-      LOG_INFO("fps-monitor: home tile re-mounted after reboot (no Sony call)");
+      LOG_INFO("ps5vol: home tile re-mounted after reboot (no Sony call)");
       return "";
     } else {
-      LOG_WARN("fps-monitor: home tile re-mount failed (%s); registering "
+      LOG_WARN("ps5vol: home tile re-mount failed (%s); registering "
                "it again",
                err.c_str());
     }
     break;
-  case fpsmon::tile::Startup::Register:
-    LOG_INFO("fps-monitor: home tile files changed; registering it again");
+  case ps5vol::tile::Startup::Register:
+    LOG_INFO("ps5vol: home tile files changed; registering it again");
     break;
   }
   return add_tile();
@@ -457,19 +457,19 @@ int uninstall_as_shellcore() {
   pthread_mutex_lock(&g_authid_mutex);
   const uint64_t saved = kernel_get_ucred_authid(pid);
   if (saved == 0)
-    LOG_WARN("fps-monitor: home tile cannot read the authid; uninstalling "
+    LOG_WARN("ps5vol: home tile cannot read the authid; uninstalling "
              "with the current one");
   else if (kernel_set_ucred_authid(pid, kShellCoreAuthid) != 0)
-    LOG_WARN("fps-monitor: home tile authid swap failed; uninstalling with "
+    LOG_WARN("ps5vol: home tile authid swap failed; uninstalling with "
              "%#llx",
              static_cast<unsigned long long>(saved));
-  const int rc = g_sony.uninstall(FPSMON_TILE_ID, nullptr, nullptr);
+  const int rc = g_sony.uninstall(VOLB_TILE_ID, nullptr, nullptr);
   /* FW 13.x: a register through AppInstallAll leaves two install records
    * and one uninstall removes one. Repeat while Sony reports success. */
   if (rc == 0 && !g_sony.install_title_dir)
     for (int again = 0; again < 2; ++again) {
       usleep(kSonyPostSleepUs);
-      if (g_sony.uninstall(FPSMON_TILE_ID, nullptr, nullptr) != 0)
+      if (g_sony.uninstall(VOLB_TILE_ID, nullptr, nullptr) != 0)
         break;
     }
   bool restored = saved == 0;
@@ -479,7 +479,7 @@ int uninstall_as_shellcore() {
   }
   pthread_mutex_unlock(&g_authid_mutex);
   if (!restored)
-    LOG_ERROR("fps-monitor: home tile could not restore authid %#llx",
+    LOG_ERROR("ps5vol: home tile could not restore authid %#llx",
               static_cast<unsigned long long>(saved));
   usleep(kSonyPostSleepUs);
   return rc;
@@ -487,12 +487,12 @@ int uninstall_as_shellcore() {
 
 std::string remove_tile(bool retried = false) {
   if (access(kMarker, F_OK) != 0 && !is_dir(TILE_USER_APP)) {
-    LOG_DEBUG("fps-monitor: home tile not registered; nothing to remove");
+    LOG_DEBUG("ps5vol: home tile not registered; nothing to remove");
     return "";
   }
   pthread_once(&g_sony_once, sony_init);
   if (!g_sony.uninstall) {
-    LOG_ERROR("fps-monitor: home tile: sceAppInstUtilAppUnInstall not "
+    LOG_ERROR("ps5vol: home tile: sceAppInstUtilAppUnInstall not "
               "exported on this firmware; keeping the shortcut");
     return "this firmware has no uninstall API; the shortcut was kept";
   }
@@ -500,13 +500,13 @@ std::string remove_tile(bool retried = false) {
    * one. */
   if (!unmount_nullfs())
     return "could not unmount the tile; the shortcut was kept";
-  LOG_INFO("fps-monitor: home tile unbound; calling AppUnInstall");
+  LOG_INFO("ps5vol: home tile unbound; calling AppUnInstall");
   const int rc = uninstall_as_shellcore();
   /* Sony may have dropped the title already (Options > Delete on the home
    * screen leaves our marker), and its "not installed" code is unknown:
    * register it again and uninstall once more. A real refusal fails twice. */
   if (rc != 0 && !retried && add_tile().empty()) {
-    LOG_WARN("fps-monitor: home tile uninstall rc=%#x; re-registered, "
+    LOG_WARN("ps5vol: home tile uninstall rc=%#x; re-registered, "
              "retrying once",
              static_cast<unsigned>(rc));
     return remove_tile(true);
@@ -514,11 +514,11 @@ std::string remove_tile(bool retried = false) {
   if (rc != 0) {
     /* Keep the files and bind them again: a working tile, not a greyed-out
      * one whose folder is gone. */
-    LOG_ERROR("fps-monitor: home tile sceAppInstUtilAppUnInstall rc=%#x; "
+    LOG_ERROR("ps5vol: home tile sceAppInstUtilAppUnInstall rc=%#x; "
               "keeping the shortcut",
               static_cast<unsigned>(rc));
     if (const std::string err = mount_nullfs(); !err.empty())
-      LOG_ERROR("fps-monitor: home tile re-mount after the refusal failed: %s",
+      LOG_ERROR("ps5vol: home tile re-mount after the refusal failed: %s",
                 err.c_str());
     return fmt("the console refused to remove it (0x%08x); the shortcut was "
                "kept",
@@ -530,13 +530,13 @@ std::string remove_tile(bool retried = false) {
   ok = remove_logged(TILE_APPMETA) && ok;
   ok = remove_logged(TILE_DIR) && ok;
   if (unlink(kMarker) != 0 && errno != ENOENT) {
-    LOG_ERROR("fps-monitor: home tile delete %s failed errno=%d", kMarker,
+    LOG_ERROR("ps5vol: home tile delete %s failed errno=%d", kMarker,
               errno);
     ok = false;
   }
   if (!ok)
     return "removed, but some files could not be deleted (see the log)";
-  LOG_INFO("fps-monitor: home tile %s removed", FPSMON_TILE_ID);
+  LOG_INFO("ps5vol: home tile %s removed", VOLB_TILE_ID);
   return "";
 }
 
@@ -563,7 +563,7 @@ void *worker(void *) {
   /* Sony calls right at boot are what kBootSettleSec avoids for the inject;
    * a request this early waits too. */
   if (const time_t up = uptime(); up < g_settle_sec)
-    LOG_INFO("fps-monitor: home tile waits %ld s for the console to settle",
+    LOG_INFO("ps5vol: home tile waits %ld s for the console to settle",
              static_cast<long>(g_settle_sec - up));
   for (time_t up; (up = uptime()) < g_settle_sec;)
     sleep(static_cast<unsigned>(g_settle_sec - up));
@@ -572,7 +572,7 @@ void *worker(void *) {
     const unsigned gen = g_gen;
     const Want want = g_want;
     pthread_mutex_unlock(&g_mu);
-    LOG_INFO("fps-monitor: home tile %s",
+    LOG_INFO("ps5vol: home tile %s",
              want == Want::Off  ? "removing"
              : want == Want::On ? "adding"
                                 : "restoring after start");
@@ -580,7 +580,7 @@ void *worker(void *) {
                       : want == Want::On ? add_tile()
                                          : restore_tile();
     if (!err.empty())
-      LOG_WARN("fps-monitor: home tile failed: %s", err.c_str());
+      LOG_WARN("ps5vol: home tile failed: %s", err.c_str());
     pthread_mutex_lock(&g_mu);
     g_done = gen;
     g_error = std::move(err);
@@ -598,7 +598,7 @@ void request(Want want) {
   if (!g_running) {
     pthread_t thr = nullptr;
     if (const int rc = pthread_create(&thr, nullptr, worker, nullptr)) {
-      LOG_ERROR("fps-monitor: home tile thread failed to start rc=%d", rc);
+      LOG_ERROR("ps5vol: home tile thread failed to start rc=%d", rc);
       g_done = g_gen;
       g_busy = false;
       g_error = "could not start the shortcut thread";
@@ -614,16 +614,16 @@ void request(Want want) {
 
 void home_tile_start(time_t boot_settle_sec) {
   g_settle_sec = boot_settle_sec;
-  switch (fpsmon::tile::start_action(access(kMarker, F_OK) == 0,
+  switch (ps5vol::tile::start_action(access(kMarker, F_OK) == 0,
                                      access(kOptOut, F_OK) == 0)) {
-  case fpsmon::tile::Start::Restore:
+  case ps5vol::tile::Start::Restore:
     request(Want::Restore);
     break;
-  case fpsmon::tile::Start::Add:
-    LOG_INFO("fps-monitor: home tile not turned off by the user; adding it");
+  case ps5vol::tile::Start::Add:
+    LOG_INFO("ps5vol: home tile not turned off by the user; adding it");
     request(Want::On);
     break;
-  case fpsmon::tile::Start::Nothing:
+  case ps5vol::tile::Start::Nothing:
     break;
   }
 }
@@ -632,7 +632,7 @@ void home_tile_request(bool on) {
   /* The user's choice, kept across payload starts. */
   if (on) {
     if (unlink(kOptOut) != 0 && errno != ENOENT)
-      LOG_WARN("fps-monitor: home tile delete %s failed errno=%d", kOptOut,
+      LOG_WARN("ps5vol: home tile delete %s failed errno=%d", kOptOut,
                errno);
   } else {
     const int fd = mkdir_p(TILE_PARENT, 0755)
@@ -641,7 +641,7 @@ void home_tile_request(bool on) {
     if (fd >= 0)
       close(fd);
     else // the tile comes back at the next payload start
-      LOG_WARN("fps-monitor: home tile write %s failed errno=%d", kOptOut,
+      LOG_WARN("ps5vol: home tile write %s failed errno=%d", kOptOut,
                errno);
   }
   request(on ? Want::On : Want::Off);

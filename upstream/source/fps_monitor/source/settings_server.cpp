@@ -35,7 +35,7 @@
 
 namespace {
 
-constexpr int kPort = 8085;
+constexpr int kPort = kSettingsPort;
 constexpr size_t kMaxHead = 8192;
 constexpr size_t kMaxBody = 4096;
 constexpr int kTimeoutSec = 5;

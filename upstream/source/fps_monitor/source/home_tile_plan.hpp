@@ -1,23 +1,23 @@
- /* Home-screen shortcut: pure helpers (standard library only, host-tested by
- * tests/host/tile_test.cpp). The console side is home_tile.cpp.
+/* Media-tab shortcut: pure helpers (standard library only).
+ * The console side is home_tile.cpp.
  */
 #pragma once
 
 #include <cstdint>
 #include <string>
 
-#define FPSMON_TILE_ID "FPSM00001"
+#define VOLB_TILE_ID "VOLB00001"
 
-namespace fpsmon::tile {
+namespace ps5vol::tile {
 
 /* sce_sys/param.json. Category 66048 with a deeplinkUri: selecting the tile
  * opens the PS5 browser on that URI (ps5upload's web UI tile does the same). */
 inline std::string param_json(int port) {
-  return "{\"applicationCategoryType\":66048,\"titleId\":\"" FPSMON_TILE_ID
+  return "{\"applicationCategoryType\":66048,\"titleId\":\"" VOLB_TILE_ID
          "\",\"deeplinkUri\":\"http://127.0.0.1:" +
          std::to_string(port) +
          "/\",\"localizedParameters\":{\"defaultLanguage\":\"en-US\","
-         "\"en-US\":{\"titleName\":\"FPS-Monitor-Panel\"}}}";
+         "\"en-US\":{\"titleName\":\"PS5 Volume Bridge\"}}}";
 }
 
 /* Sony's install return code: 0 installed, 0x80990002 already installed
@@ -48,4 +48,4 @@ constexpr Startup startup_plan(bool files_changed, bool mount_live) {
   return mount_live ? Startup::None : Startup::Remount;
 }
 
-} // namespace fpsmon::tile
+} // namespace ps5vol::tile

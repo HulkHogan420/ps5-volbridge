@@ -46,16 +46,22 @@ set(_vol_shellui_elf "${FPSMON_OUT_BIN}/vol_shellui.elf")
 add_executable(volbridge)
 set_target_properties(volbridge PROPERTIES OUTPUT_NAME "volbridge.elf")
 target_link_options(volbridge PRIVATE "-Wl,--gc-sections" "-Wl,--icf=safe")
+set(_tile_icon_png "${D_CWD}/assets/volbridge_icon0.png")
 target_sources(volbridge PRIVATE
 	"${D_CWD}/source/main.cpp"
 	"${D_CWD}/source/embedded.c"
 	"${D_CWD}/source/net_bridge.cpp"
 	"${D_CWD}/source/settings_server.cpp"
+	"${D_CWD}/source/home_tile.cpp"
+	"${D_CWD}/source/volbridge_icon.c"
 )
 set_source_files_properties("${D_CWD}/source/embedded.c"
 	PROPERTIES OBJECT_DEPENDS "${_vol_shellui_elf}")
+set_source_files_properties("${D_CWD}/source/volbridge_icon.c"
+	PROPERTIES OBJECT_DEPENDS "${_tile_icon_png}")
 target_compile_definitions(volbridge PRIVATE
 	VOLBRIDGE_SHELLUI_ELF="${_vol_shellui_elf}"
+	VOLBRIDGE_TILE_ICON="${_tile_icon_png}"
 )
 onion_target_debug_define(volbridge)
 target_include_directories(volbridge PRIVATE

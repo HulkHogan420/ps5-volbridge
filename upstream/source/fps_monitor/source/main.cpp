@@ -5,6 +5,7 @@
  * Derived from fps-monitor-panel's host bootstrap (OnionHEN /
  * LightningMods, GPL-3.0-or-later).
  */
+#include "home_tile.hpp"
 #include "net_bridge.hpp"
 #include "settings_server.hpp"
 #include "toolbox_injection.hpp"
@@ -257,6 +258,7 @@ int main() {
     LOG_ERROR("ps5vol: network worker did not start");
   if (settings_server_start() != 0)
     LOG_ERROR("ps5vol: settings server did not start");
+  home_tile_start(kBootSettleSec);
   LOG_INFO("ps5vol: started pid=%d uid=%d", (int)getpid(), (int)getuid());
 
   onion::ToolboxInject injector(kShellUiMarker);
