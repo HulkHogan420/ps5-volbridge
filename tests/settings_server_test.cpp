@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "config_util.hpp"
 #include "discover.hpp"
 #include "home_tile.hpp"
 #include "net_bridge.hpp"
@@ -30,6 +31,7 @@ bool g_tile_busy = false;
 std::string g_tile_error = "failed: \"bad\"";
 int g_reload_count = 0;
 char g_last_event_sent = 0;
+NetBridgeState g_state{};
 
 void write_file(const std::string &path, const std::string &text) {
   FILE *f = fopen(path.c_str(), "wb");
@@ -173,24 +175,38 @@ HomeTileState home_tile_state() {
   return s;
 }
 
-void net_bridge_get_state(NetBridgeState *out) {
-  memset(out, 0, sizeof(*out));
-  snprintf(out->wiim_ip, sizeof(out->wiim_ip), "192.168.1.50");
-  snprintf(out->wiim_scheme, sizeof(out->wiim_scheme), "https");
-  out->volume_step = 1;
-  out->volume = 25;
-  out->mute = 0;
-  out->synced = true;
-  out->last_sync_age_ms = 100;
-  out->last_event = 'D';
-  out->last_event_age_ms = 200;
-  snprintf(out->last_error, sizeof(out->last_error),
+void init_net_state() {
+  memset(&g_state, 0, sizeof(g_state));
+  snprintf(g_state.wiim_ip, sizeof(g_state.wiim_ip), "192.168.1.50");
+  snprintf(g_state.wiim_scheme, sizeof(g_state.wiim_scheme), "https");
+  g_state.volume_step = 1;
+  g_state.volume = 25;
+  g_state.mute = 0;
+  g_state.synced = true;
+  g_state.last_sync_age_ms = 100;
+  g_state.last_event = 'D';
+  g_state.last_event_age_ms = 200;
+  snprintf(g_state.last_error, sizeof(g_state.last_error),
            "send getPlayerStatus rc=-1");
-  out->last_error_age_ms = 300;
+  g_state.last_error_age_ms = 300;
+}
+
+void net_bridge_get_state(NetBridgeState *out) {
+  *out = g_state;
 }
 
 void net_bridge_request_reload(void) {
   ++g_reload_count;
+  const char *p = getenv("PS5VOL_CONFIG_PATH");
+  std::string text;
+  if (p && ps5vol::web::read_config_file(p, text) ==
+               ps5vol::web::ConfigReadStatus::Ok) {
+    const ps5vol::web::ConfigValues v = ps5vol::web::parse_config_text(text);
+    snprintf(g_state.wiim_ip, sizeof(g_state.wiim_ip), "%s", v.wiim_ip.c_str());
+    snprintf(g_state.wiim_scheme, sizeof(g_state.wiim_scheme), "%s",
+             v.wiim_scheme.c_str());
+    g_state.volume_step = v.volume_step;
+  }
 }
 
 void net_bridge_get_raw_input(RawInputState *out) {
@@ -245,6 +261,7 @@ int main() {
   setenv("PS5VOL_CONFIG_PATH", cfg.c_str(), 1);
   const std::string port_text = std::to_string(port);
   setenv("PS5VOL_SETTINGS_PORT", port_text.c_str(), 1);
+  init_net_state();
   assert(settings_server_start() == 0);
 
   // Static page and headers.
@@ -366,6 +383,39 @@ int main() {
   assert(r.status == 200);
   assert(read_file(cfg).find("settings_pin") == std::string::npos);
   assert(request(port, "GET", "/api/config").status == 200);
+
+  // Duplicate headers and embedded NUL input are rejected.
+  assert(raw_request(port, "GET /api/config HTTP/1.1\r\nHost: 127.0.0.1:" +
+                               port_text + "\r\nHost: evil.example\r\n\r\n")
+             .status == 400);
+  assert(raw_request(
+             port, "POST /api/config HTTP/1.1\r\nHost: 127.0.0.1:" + port_text +
+                       "\r\nContent-Length: 0\r\n"
+                       "Content-Length: 0\r\n\r\n")
+             .status == 400);
+  assert(request(port, "POST", "/api/config",
+                 "wiim_ip=192.168.1.60&volume_step=5", "DEFAULT",
+                 "Origin: http://127.0.0.1:" + port_text +
+                     "\r\nOrigin: http://evil.example\r\n")
+             .status == 403);
+  assert(request(port, "POST", "/api/config",
+                 "wiim_ip=192.168.1.60%00x&wiim_scheme=http&volume_step=5",
+                 "DEFAULT", "")
+             .status == 400);
+  assert(request(port, "POST", "/api/config",
+                 "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5%00x",
+                 "DEFAULT", "")
+             .status == 400);
+
+  // An oversized config is not overwritten by a save.
+  const std::string saved_cfg = read_file(cfg);
+  write_file(cfg, std::string(ps5vol::web::kConfigMaxBytes + 10, 'x'));
+  assert(request(port, "GET", "/api/config").status == 500);
+  assert(request(port, "POST", "/api/config",
+                 "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5")
+             .status == 500);
+  assert(read_file(cfg).size() == ps5vol::web::kConfigMaxBytes + 10);
+  write_file(cfg, saved_cfg);
 
   // Concurrent config saves must not corrupt or lose managed keys.
   std::atomic<int> ok_count{0};

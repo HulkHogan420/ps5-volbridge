@@ -24,6 +24,10 @@ jobs:
             echo "::error::version.hpp does not match tag ${GITHUB_REF_NAME}"
             exit 1
           }
+          grep -Fq "## ${GITHUB_REF_NAME}" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no entry for ${GITHUB_REF_NAME}"
+            exit 1
+          }
 
       - name: Set up Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -46,6 +50,8 @@ jobs:
           fi
           clang-format-18 --dry-run --Werror \
             upstream/source/fps_monitor/common/button_table.hpp \
+            upstream/source/fps_monitor/common/settings_util.hpp \
+            upstream/source/fps_monitor/common/config_util.hpp \
             upstream/source/fps_monitor/shellui/main.cpp \
             upstream/source/fps_monitor/shellui/vol_watcher.hpp \
             upstream/source/fps_monitor/source/main.cpp \
@@ -53,8 +59,6 @@ jobs:
             upstream/source/fps_monitor/source/net_bridge.cpp \
             upstream/source/fps_monitor/source/settings_server.hpp \
             upstream/source/fps_monitor/source/settings_server.cpp \
-            upstream/source/fps_monitor/source/settings_util.hpp \
-            upstream/source/fps_monitor/source/config_util.hpp \
             upstream/source/fps_monitor/source/discover.hpp \
             upstream/source/fps_monitor/source/discover.cpp \
             upstream/source/fps_monitor/source/discover_util.hpp \

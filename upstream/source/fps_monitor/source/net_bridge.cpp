@@ -1,13 +1,16 @@
 /* WiiM Amp Pro volume bridge worker.
  *
  * Listens for UDP events from the SceShellUI watcher on loopback and applies
- * them through the WiiM local HTTPS API. The WiiM uses a self-signed
- * certificate, so the template installs an accept-all SSL callback (same
- * approach as ps5-payload-dev/elfldr). All requests go to the configured
- * LAN address of the WiiM; nothing is exposed to other hosts.
+ * them through the WiiM local httpapi.asp API over HTTPS by default (or plain
+ * HTTP when wiim_scheme=http). For HTTPS the WiiM's certificate is
+ * self-signed, so the template installs an accept-all SSL callback (same
+ * approach as ps5-payload-dev/elfldr). All requests go to the configured LAN
+ * address of the WiiM; nothing is exposed to other hosts. HTTP requests use
+ * bounded timeouts and reconnect automatically after errors/endpoint changes.
  *
  * Configuration: /data/ps5vol/config.ini
  *   wiim_ip=192.168.1.50
+ *   wiim_scheme=https
  *   volume_step=1
  *
  * Event tokens from the watcher: 'U' = positive AnalogRightY (stick down),
@@ -17,7 +20,7 @@
 #include "net_bridge.hpp"
 
 #include "button_table.hpp"
-#include "settings_util.hpp"
+#include "config_util.hpp"
 
 #include <onion/log.h>
 
@@ -218,64 +221,26 @@ void apply_config(const Config &next) {
   publish_state();
 }
 
-char *trim(char *s) {
-  while (*s == ' ' || *s == '\t')
-    ++s;
-  char *end = s + strlen(s);
-  while (end > s && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' ||
-                     end[-1] == '\n'))
-    *--end = 0;
-  return s;
-}
-
-bool valid_wiim_ip(const char *text) {
-  return text && ps5vol::web::valid_unicast_ipv4(text);
-}
-
-/* Reads wiim_ip and volume_step from config.ini into out. Does not touch the
- * active configuration; returns false when no valid IPv4 address is found. */
+/* Reads wiim_ip, wiim_scheme and volume_step from config.ini into out. Does
+ * not touch the active configuration; returns false when the file cannot be
+ * read or has no valid IPv4 address. */
 bool read_config(Config &out) {
   out.ip[0] = 0;
   snprintf(out.scheme, sizeof(out.scheme), "https");
   out.step = kDefaultVolumeStep;
 
-  const int fd = open(kConfigPath, O_RDONLY);
-  if (fd < 0) return false;
-  char buf[2048];
-  const ssize_t n = read(fd, buf, sizeof(buf) - 1);
-  close(fd);
-  if (n <= 0) return false;
-  buf[n] = 0;
-
-  char *save = nullptr;
-  for (char *line = strtok_r(buf, "\n", &save); line;
-       line = strtok_r(nullptr, "\n", &save)) {
-    char *text = trim(line);
-    if (*text == 0 || *text == '#' || *text == ';') continue;
-    char *eq = strchr(text, '=');
-    if (!eq) continue;
-    *eq = 0;
-    char *key = trim(text);
-    char *value = trim(eq + 1);
-    if (strcmp(key, "wiim_ip") == 0) {
-      snprintf(out.ip, sizeof(out.ip), "%s", value);
-    } else if (strcmp(key, "wiim_scheme") == 0) {
-      if (strcmp(value, "http") == 0)
-        snprintf(out.scheme, sizeof(out.scheme), "http");
-      else if (strcmp(value, "https") == 0)
-        snprintf(out.scheme, sizeof(out.scheme), "https");
-    } else if (strcmp(key, "volume_step") == 0 || strcmp(key, "step") == 0) {
-      char *end = nullptr;
-      const long step = strtol(value, &end, 10);
-      if (end != value && *trim(end) == 0 && step >= 1 && step <= 20)
-        out.step = (int)step;
-    }
-  }
-
-  if (!valid_wiim_ip(out.ip)) {
+  std::string text;
+  if (ps5vol::web::read_config_file(kConfigPath, text) !=
+      ps5vol::web::ConfigReadStatus::Ok)
+    return false;
+  const ps5vol::web::ConfigValues values = ps5vol::web::parse_config_text(text);
+  if (!ps5vol::web::valid_unicast_ipv4(values.wiim_ip)) {
     out.ip[0] = 0;
     return false;
   }
+  snprintf(out.ip, sizeof(out.ip), "%s", values.wiim_ip.c_str());
+  snprintf(out.scheme, sizeof(out.scheme), "%s", values.wiim_scheme.c_str());
+  out.step = values.volume_step;
   return true;
 }
 
@@ -336,9 +301,10 @@ bool http_open() {
     g_http_ctx = -1;
     return false;
   }
-  const bool use_tls = strcmp(g_cfg.scheme, "http") != 0;
-  if ((g_tmpl = sceHttpCreateTemplate(g_http_ctx, "ps5vol/1.0", 2,
-                                      use_tls ? 1 : 0)) < 0) {
+  const bool use_https = strcmp(g_cfg.scheme, "http") != 0;
+  /* Fourth argument is autoProxyConf, not Tls: keep the tested value 1 for
+   * both schemes; the URL determines HTTP vs HTTPS. */
+  if ((g_tmpl = sceHttpCreateTemplate(g_http_ctx, "ps5vol/1.0", 2, 1)) < 0) {
     log_throttled(monotonic_ms(), "sceHttpCreateTemplate rc=%d (0x%x)", g_tmpl,
                   (unsigned)g_tmpl);
     g_tmpl = -1;
@@ -353,7 +319,7 @@ bool http_open() {
   timeout_failed |= sceHttpSetRecvTimeOut(g_tmpl, kHttpTimeoutUs) < 0;
   if (timeout_failed)
     log_throttled(monotonic_ms(), "setting template timeouts failed");
-  if (use_tls &&
+  if (use_https &&
       (rc = sceHttpsSetSslCallback(
            g_tmpl, reinterpret_cast<void *>(ssl_accept_all), nullptr)) < 0) {
     log_throttled(monotonic_ms(), "sceHttpsSetSslCallback rc=%d (0x%x)", rc,

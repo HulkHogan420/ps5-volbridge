@@ -37,6 +37,10 @@ int main() {
   assert(!valid_unicast_ipv4("240.0.0.1"));
   assert(!valid_unicast_ipv4("255.255.255.255"));
   assert(!valid_unicast_ipv4("not-an-ip"));
+  std::string nul_ip = "192.168.1.50";
+  nul_ip.push_back('\0');
+  nul_ip.push_back('x');
+  assert(!valid_unicast_ipv4(nul_ip));
   assert(!valid_lan_ipv4("169.254.1.1"));
   assert(!valid_lan_ipv4("0.1.2.3"));
   assert(!valid_lan_ipv4("240.0.0.1"));
@@ -62,6 +66,11 @@ int main() {
   assert(header_value(headers.data(), headers.size(), "CONTENT-LENGTH", v) &&
          v == "12");
   assert(!header_value(headers.data(), headers.size(), "Referer", v));
+  assert(header_count(headers.data(), headers.size(), "Host") == 1);
+  const std::string dup =
+      "Host: 192.168.1.50:8085\r\nHost: evil.example\r\n\r\n";
+  assert(header_count(dup.data(), dup.size(), "Host") == 2);
+  assert(!same_origin_post(dup.data(), dup.size()));
 
   size_t len = 0;
   assert(parse_content_length("0", &len) && len == 0);
@@ -100,6 +109,12 @@ int main() {
   assert(!same_origin("Host: evil.example:8085\r\n"
                       "Origin: http://evil.example:8085\r\n\r\n"));
   assert(!same_origin("Origin: http://192.168.1.50:8085\r\n\r\n"));
+  assert(!same_origin("Host: 192.168.1.50:8085\r\n"
+                      "Origin: http://192.168.1.50:8085\r\n"
+                      "Origin: http://evil.example\r\n\r\n"));
+  assert(!same_origin("Host: 192.168.1.50:8085\r\n"
+                      "Sec-Fetch-Site: same-origin\r\n"
+                      "Sec-Fetch-Site: cross-site\r\n\r\n"));
 
   printf("settings util tests passed\n");
   return 0;

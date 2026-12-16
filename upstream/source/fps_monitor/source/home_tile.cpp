@@ -6,8 +6,8 @@
  *
  * The registration is ported from ps5upload by phantomptr (GPL-3.0),
  * payload/src/register.c (register_title_from_path, mount_title_nullfs,
- * unregister_title, register_module_init_impl) and payload/src/webui_tile.c
- * (the tile's files and its request worker), cut down to this one tile.
+ * register_module_init_impl) and payload/src/webui_tile.c (the tile's files
+ * and its startup worker), cut down to this one automatic tile.
  *
  * shortcut: no app.db reads or writes (ps5upload checks, hides and sweeps the
  * tile's app.db rows): a tile Sony refuses to uninstall stays on the home

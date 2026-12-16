@@ -641,7 +641,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
         apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
           return r.json();
         }).then(function (j) {
-          if (j.wiim_ip === data.ip && j.synced) {
+          if (j.wiim_ip === data.ip && j.wiim_scheme === data.scheme && j.synced) {
             showMsg('Connected to ' + data.ip + ' - volume ' + j.volume + '/100.', 'good');
             saveBtn.disabled = false;
             testBtn.disabled = false;
@@ -863,112 +863,31 @@ void respond_error(int fd, int code, const char *message) {
 
 using ps5vol::canonical_modifier;
 using ps5vol::modifier_conflicts_with_axis;
+using ps5vol::web::ConfigReadStatus;
+using ps5vol::web::ConfigValues;
 using ps5vol::web::form_get;
+using ps5vol::web::header_count;
 using ps5vol::web::header_value;
 using ps5vol::web::host_allowed;
 using ps5vol::web::normalize_axis;
+using ps5vol::web::parse_config_text;
 using ps5vol::web::parse_content_length;
+using ps5vol::web::read_config_file;
+using ps5vol::web::render_config;
 using ps5vol::web::same_origin_post;
 using ps5vol::web::trim_string;
 using ps5vol::web::url_decode;
 using ps5vol::web::valid_pin;
 using ps5vol::web::valid_unicast_ipv4;
 
-std::string read_config_text() {
-  std::string out;
-  const int fd = open(config_path(), O_RDONLY);
-  if (fd < 0) return out;
-  char buf[1024];
-  while (out.size() < 16384) {
-    const ssize_t n = read(fd, buf, sizeof(buf));
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0) break;
-    out.append(buf, (size_t)n);
-  }
-  close(fd);
-  return out;
-}
-
-/* Reads the control settings from config.ini, falling back to the defaults. */
-void read_control_settings(std::string &modifier, std::string &axis) {
-  modifier = "r3";
-  axis = "right_y";
-  const std::string text = read_config_text();
-  if (text.empty()) return;
-  char buf[16385];
-  const size_t copy =
-      text.size() < sizeof(buf) - 1 ? text.size() : sizeof(buf) - 1;
-  memcpy(buf, text.data(), copy);
-  buf[copy] = 0;
-  char *save = nullptr;
-  for (char *line = strtok_r(buf, "\n", &save); line;
-       line = strtok_r(nullptr, "\n", &save)) {
-    std::string item(line);
-    const size_t eq = item.find('=');
-    if (eq == std::string::npos) continue;
-    std::string key = item.substr(0, eq);
-    std::string value = item.substr(eq + 1);
-    trim_string(key);
-    if (key == "control_modifier") {
-      const std::string m = canonical_modifier(value);
-      if (!m.empty()) modifier = m;
-    } else if (key == "control_axis") {
-      const std::string a = normalize_axis(value);
-      if (!a.empty()) axis = a;
-    }
-  }
-}
-
-void read_wiim_scheme(std::string &scheme) {
-  scheme = "https";
-  const std::string text = read_config_text();
-  if (text.empty()) return;
-  char buf[16385];
-  const size_t copy =
-      text.size() < sizeof(buf) - 1 ? text.size() : sizeof(buf) - 1;
-  memcpy(buf, text.data(), copy);
-  buf[copy] = 0;
-  char *save = nullptr;
-  for (char *line = strtok_r(buf, "\n", &save); line;
-       line = strtok_r(nullptr, "\n", &save)) {
-    std::string item(line);
-    const size_t eq = item.find('=');
-    if (eq == std::string::npos) continue;
-    std::string key = item.substr(0, eq);
-    std::string value = item.substr(eq + 1);
-    trim_string(key);
-    trim_string(value);
-    if (key == "wiim_scheme" && (value == "http" || value == "https"))
-      scheme = value;
-  }
-}
-
-/* Reads the optional settings_pin key from config.ini ("" when unset). */
-void read_settings_pin(std::string &pin) {
-  pin.clear();
-  const std::string text = read_config_text();
-  if (text.empty()) return;
-  char buf[16385];
-  const size_t copy =
-      text.size() < sizeof(buf) - 1 ? text.size() : sizeof(buf) - 1;
-  memcpy(buf, text.data(), copy);
-  buf[copy] = 0;
-  char *save = nullptr;
-  for (char *line = strtok_r(buf, "\n", &save); line;
-       line = strtok_r(nullptr, "\n", &save)) {
-    std::string item(line);
-    const size_t eq = item.find('=');
-    if (eq == std::string::npos) continue;
-    std::string key = item.substr(0, eq);
-    trim_string(key);
-    if (key != "settings_pin") continue;
-    std::string value = item.substr(eq + 1);
-    trim_string(value);
-    if (valid_pin(value)) {
-      pin = value;
-      return;
-    }
-  }
+/* Loads config.ini once. Missing yields defaults; Error/TooLarge are reported
+ * so callers can refuse to overwrite an unreadable or oversized file. */
+ConfigReadStatus load_config_values(ConfigValues &out) {
+  out = ConfigValues{};
+  std::string text;
+  const ConfigReadStatus status = read_config_file(config_path(), text);
+  if (status == ConfigReadStatus::Ok) out = parse_config_text(text);
+  return status;
 }
 
 bool write_config(const std::string &ip, int step, const std::string &scheme,
@@ -976,19 +895,25 @@ bool write_config(const std::string &ip, int step, const std::string &scheme,
                   const std::string &pin) {
   const std::string path = config_path();
   const size_t slash = path.rfind('/');
-  if (slash != std::string::npos && slash > 0)
-    (void)mkdir(path.substr(0, slash).c_str(), 0777);
+  const std::string dir =
+      (slash != std::string::npos && slash > 0) ? path.substr(0, slash) : ".";
+  if (dir != ".") (void)mkdir(dir.c_str(), 0755);
 
-  ps5vol::web::ConfigValues values;
+  std::string existing;
+  const ConfigReadStatus status = read_config_file(path, existing);
+  if (status == ConfigReadStatus::Error || status == ConfigReadStatus::TooLarge)
+    return false;
+  if (status == ConfigReadStatus::Missing) existing.clear();
+
+  ConfigValues values;
   values.wiim_ip = ip;
   values.volume_step = step;
   values.wiim_scheme = scheme;
   values.control_modifier = modifier;
   values.control_axis = axis;
   values.settings_pin = pin;
-  const std::string out =
-      ps5vol::web::render_config(read_config_text(), values);
-  if (out.size() > 16384) return false;
+  const std::string out = render_config(existing, values);
+  if (out.size() > ps5vol::web::kConfigMaxBytes) return false;
 
   static std::atomic<unsigned> seq{0};
   char tmp[640] = {};
@@ -1022,38 +947,43 @@ bool write_config(const std::string &ip, int step, const std::string &scheme,
     unlink(tmp);
     return false;
   }
+  const int dir_fd = open(dir.c_str(), O_RDONLY);
+  if (dir_fd >= 0) {
+    (void)fsync(dir_fd);
+    close(dir_fd);
+  }
   return true;
 }
 
 void respond_config(int fd) {
   NetBridgeState s{};
   net_bridge_get_state(&s);
-  std::string modifier, axis, pin, scheme;
-  read_control_settings(modifier, axis);
-  read_wiim_scheme(scheme);
-  read_settings_pin(pin);
+  ConfigValues cfg;
+  (void)load_config_values(cfg);
+  const std::string scheme =
+      s.wiim_scheme[0] ? std::string(s.wiim_scheme) : cfg.wiim_scheme;
   const bool configured = s.wiim_ip[0] != 0;
   const bool synced = configured && s.synced;
   const ps5vol::RuntimeStatus rt = ps5vol::runtime_status_get();
   const HomeTileState tile = home_tile_state();
   char head[1024];
-  snprintf(head, sizeof(head),
-           "{\"version\":\"%s\",\"wiim_ip\":\"%s\",\"wiim_scheme\":\"%s\","
-           "\"volume_step\":%d,\"control_modifier\":\"%s\","
-           "\"control_axis\":\"%s\",\"pin_set\":%s,\"synced\":%s,"
-           "\"volume\":%d,\"mute\":%s,\"age_ms\":%lld,\"watcher_online\":%s,"
-           "\"watcher_pid\":%d,\"shell_pid\":%d,\"inject_failures\":%d,"
-           "\"inject_gave_up\":%s,\"tile_on\":%s,\"tile_busy\":%s,"
-           "\"tile_error\":\"",
-           ps5vol::kVersion, configured ? s.wiim_ip : "", scheme.c_str(),
-           s.volume_step > 0 ? s.volume_step : 1, modifier.c_str(),
-           axis.c_str(), pin.empty() ? "false" : "true",
-           synced ? "true" : "false", synced ? s.volume : -1,
-           (synced && s.mute) ? "true" : "false",
-           synced ? s.last_sync_age_ms : -1LL,
-           rt.watcher_online ? "true" : "false", rt.watcher_pid, rt.shell_pid,
-           rt.inject_failures, rt.inject_gave_up ? "true" : "false",
-           tile.on ? "true" : "false", tile.busy ? "true" : "false");
+  snprintf(
+      head, sizeof(head),
+      "{\"version\":\"%s\",\"wiim_ip\":\"%s\",\"wiim_scheme\":\"%s\","
+      "\"volume_step\":%d,\"control_modifier\":\"%s\","
+      "\"control_axis\":\"%s\",\"pin_set\":%s,\"synced\":%s,"
+      "\"volume\":%d,\"mute\":%s,\"age_ms\":%lld,\"watcher_online\":%s,"
+      "\"watcher_pid\":%d,\"shell_pid\":%d,\"inject_failures\":%d,"
+      "\"inject_gave_up\":%s,\"tile_on\":%s,\"tile_busy\":%s,"
+      "\"tile_error\":\"",
+      ps5vol::kVersion, configured ? s.wiim_ip : "", scheme.c_str(),
+      s.volume_step > 0 ? s.volume_step : 1, cfg.control_modifier.c_str(),
+      cfg.control_axis.c_str(), cfg.settings_pin.empty() ? "false" : "true",
+      synced ? "true" : "false", synced ? s.volume : -1,
+      (synced && s.mute) ? "true" : "false", synced ? s.last_sync_age_ms : -1LL,
+      rt.watcher_online ? "true" : "false", rt.watcher_pid, rt.shell_pid,
+      rt.inject_failures, rt.inject_gave_up ? "true" : "false",
+      tile.on ? "true" : "false", tile.busy ? "true" : "false");
   std::string json(head);
   json += ps5vol::json_escape(tile.error);
   char tail[256];
@@ -1169,11 +1099,19 @@ void handle_post_config(int fd, const std::string &body) {
     respond_error(fd, 400, "wiim_ip must be a valid unicast IPv4 address");
     return;
   }
-  char *end = nullptr;
-  errno = 0;
-  const long step = strtol(step_text.c_str(), &end, 10);
-  if (errno != 0 || end == step_text.c_str() || *end != 0 || step < 1 ||
-      step > 20) {
+  if (step_text.empty() || step_text.size() > 2) {
+    respond_error(fd, 400, "volume_step must be an integer from 1 to 20");
+    return;
+  }
+  long step = 0;
+  for (const char c : step_text) {
+    if (c < '0' || c > '9') {
+      respond_error(fd, 400, "volume_step must be an integer from 1 to 20");
+      return;
+    }
+    step = step * 10 + (c - '0');
+  }
+  if (step < 1 || step > 20) {
     respond_error(fd, 400, "volume_step must be an integer from 1 to 20");
     return;
   }
@@ -1183,12 +1121,16 @@ void handle_post_config(int fd, const std::string &body) {
 
   /* Control fields are optional for older clients: keep the current values
    * when omitted. */
-  std::string current_modifier, current_axis, current_scheme;
-  read_control_settings(current_modifier, current_axis);
-  read_wiim_scheme(current_scheme);
-  std::string modifier = current_modifier;
-  std::string axis = current_axis;
-  std::string scheme = current_scheme;
+  ConfigValues current;
+  const ConfigReadStatus read_status = load_config_values(current);
+  if (read_status == ConfigReadStatus::Error ||
+      read_status == ConfigReadStatus::TooLarge) {
+    respond_error(fd, 500, "could not read config.ini");
+    return;
+  }
+  std::string modifier = current.control_modifier;
+  std::string axis = current.control_axis;
+  std::string scheme = current.wiim_scheme;
   std::string modifier_in, axis_in, scheme_in;
   if (form_get(body, "control_modifier", modifier_in)) {
     modifier = canonical_modifier(modifier_in);
@@ -1222,8 +1164,7 @@ void handle_post_config(int fd, const std::string &body) {
 
   /* Optional PIN changes: clear_pin=1 removes it; a non-empty new_pin sets
    * it; otherwise the current value is kept. */
-  std::string pin;
-  read_settings_pin(pin);
+  std::string pin = current.settings_pin;
   std::string clear_pin, new_pin;
   const bool cleared =
       form_get(body, "clear_pin", clear_pin) &&
@@ -1431,6 +1372,14 @@ void handle_connection(int fd) {
     respond_error(fd, 400, "bad request line");
     return;
   }
+  if (header_count(buf, header_end, "Host") > 1) {
+    respond_error(fd, 400, "duplicate Host");
+    return;
+  }
+  if (header_count(buf, header_end, "Content-Length") > 1) {
+    respond_error(fd, 400, "duplicate Content-Length");
+    return;
+  }
 
   size_t body_len = 0;
   std::string content_len_text;
@@ -1485,17 +1434,27 @@ void handle_connection(int fd) {
   /* Optional PIN gate for every /api/ endpoint (the HTML page itself stays
    * readable so it can show the unlock prompt). */
   if (strncmp(target, "/api/", 5) == 0) {
-    std::string configured_pin, supplied_pin;
-    read_settings_pin(configured_pin);
-    if (!configured_pin.empty()) {
+    ConfigValues cfg;
+    const ConfigReadStatus status = load_config_values(cfg);
+    if (status == ConfigReadStatus::Error ||
+        status == ConfigReadStatus::TooLarge) {
+      respond_error(fd, 500, "could not read config.ini");
+      return;
+    }
+    if (!cfg.settings_pin.empty()) {
+      if (header_count(buf, header_end, "X-PS5Vol-Pin") > 1) {
+        respond_error(fd, 400, "duplicate PIN header");
+        return;
+      }
       const int64_t now = monotonic_ms();
       if (pin_is_locked(peer_ip, now)) {
         respond_error(fd, 429, "too many PIN attempts; try again later");
         return;
       }
+      std::string supplied_pin;
       const bool supplied =
           header_value(buf, header_end, "X-PS5Vol-Pin", supplied_pin);
-      if (!supplied || supplied_pin != configured_pin) {
+      if (!supplied || supplied_pin != cfg.settings_pin) {
         if (supplied && !supplied_pin.empty()) pin_record_failure(peer_ip, now);
         respond_error(fd, 401, "PIN required");
         return;

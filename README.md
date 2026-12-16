@@ -120,7 +120,7 @@ If you already run the [ps5upload](https://github.com/phantomptr/ps5upload) engi
 ```
 
 - Requirements on the computer running the script: `python3`, the ps5upload engine reachable at `http://127.0.0.1:19113`, and `curl` plus `sha256sum`/`shasum` when downloading a release (`--file` needs neither `curl` nor the checksum tools). Calls to the local engine bypass any `HTTP_PROXY`/`HTTPS_PROXY` environment settings.
-- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v1.6.0`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall`, `--host` or `PS5_HOST`.
+- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v1.6.1`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall`, `--host` or `PS5_HOST`.
 - Downloading a release now fails closed if `SHA256SUMS` or a SHA-256 tool is missing or the checksum does not match; `--allow-unverified` is required for old/custom releases without checksums.
 - The script requires Payload Manager to be running on the PS5. It preserves your existing autoload entries and pauses, appends `local/volbridge` only if missing, and does not enable autoload if you had disabled it (it prints a note instead).
 - After it finishes, reboot the PS5 and wait about two minutes for the ready notification, then configure the WiiM on the settings page (use **Discover WiiM on LAN**).
@@ -238,7 +238,7 @@ Only `out/volbridge.elf` needs to be copied to the PS5.
 
 **Host tests:** `./test.sh` runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `config_util_test`, `discover_util_test`, `home_tile_plan_test`, `json_util_test`), the host compiled `settings_server` HTTP integration test, compile-checks the discovery helper, checks the embedded settings-page JavaScript syntax and behavior with Node, and runs the mock-engine installer tests (`tests/install_test.py`, including release checksum paths). Requirements: `g++`, `python3`, and `node`.
 
-**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `version.hpp` matches the tag (for example tag `v1.6.0` must have `kVersion = "1.6.0"`). It runs `clang-format --dry-run --Werror` on the project C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
+**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `version.hpp` matches the tag (for example tag `v1.6.1` must have `kVersion = "1.6.1"`) and that `CHANGELOG.md` has an entry for the tag. It runs `clang-format --dry-run --Werror` on the project C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
 
 ### Manual build
 
@@ -263,8 +263,8 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 - `upstream/source/fps_monitor/shellui/main.cpp` — ShellUI bootstrap, `GamePad.GetData` hook, UDP sender.
 - `upstream/source/fps_monitor/source/net_bridge.cpp` — config parser/reload, WiiM HTTPS worker with timeouts/reconnect, loopback UDP listener, status snapshot and quick-test event sender.
 - `upstream/source/fps_monitor/source/settings_server.cpp` — embedded settings page, optional PIN/host/CSRF checks, press-to-bind capture API, quick volume test, watcher/tile status, discovery/logs endpoints, JSON/form API and config writer on port 8085.
-- `upstream/source/fps_monitor/source/settings_util.hpp` — host-testable IP, PIN, form parsing and header/Host/Origin helpers shared by the settings server and tests.
-- `upstream/source/fps_monitor/source/config_util.hpp` — host-testable config.ini rendering that preserves comments/unknown keys.
+- `upstream/source/fps_monitor/common/settings_util.hpp` — host-testable IP, PIN, form parsing and header/Host/Origin helpers shared by the settings server, watcher, network worker and tests.
+- `upstream/source/fps_monitor/common/config_util.hpp` — shared 16 KiB config reader/parser and renderer that preserves comments/unknown keys, used by the settings server, watcher and network worker.
 - `upstream/source/fps_monitor/source/runtime_status.hpp` — watcher online/PID/injection status exposed to the settings page.
 - `upstream/source/fps_monitor/source/discover.cpp` / `discover.hpp` / `discover_util.hpp` — SSDP + UPnP description discovery for WiiM/Linkplay devices (bounded/cached sockets plus host-testable parsing helpers).
 - `upstream/source/fps_monitor/source/version.hpp` — version string shown in diagnostics and logs.

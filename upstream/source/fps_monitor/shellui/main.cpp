@@ -10,6 +10,7 @@
  * Based on the ShellUI bootstrap in OnionHEN / fps-monitor-panel
  * (Copyright (C) 2026 OnionHEN / LightningMods, GPL-3.0-or-later).
  */
+#include "config_util.hpp"
 #include "defs.h"
 #include "external_symbols.hpp"
 #include "vol_watcher.hpp"
@@ -146,58 +147,24 @@ const char *axis_name(ps5vol::Axis a) {
   }
 }
 
-bool parse_axis(const char *s, ps5vol::Axis &out) {
-  if (std::strcmp(s, "right_y") == 0 || std::strcmp(s, "right") == 0)
-    out = ps5vol::Axis::RightY;
-  else if (std::strcmp(s, "left_y") == 0 || std::strcmp(s, "left") == 0)
-    out = ps5vol::Axis::LeftY;
-  else if (std::strcmp(s, "dpad") == 0 || std::strcmp(s, "d-pad") == 0)
-    out = ps5vol::Axis::Dpad;
-  else
-    return false;
-  return true;
-}
-
-char *trim_ws(char *s) {
-  while (*s == ' ' || *s == '\t')
-    ++s;
-  char *end = s + std::strlen(s);
-  while (end > s && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' ||
-                     end[-1] == '\n'))
-    *--end = 0;
-  return s;
-}
-
 /* Reads control_modifier / control_axis from config.ini. Missing or invalid
  * values leave the defaults (R3 + right stick). */
 void load_controls(ps5vol::Controls &out) {
   out = ps5vol::Controls{};
-  const int fd = open(kConfigPath, O_RDONLY);
-  if (fd < 0) return;
-  char buf[2048];
-  const ssize_t n = read(fd, buf, sizeof(buf) - 1);
-  close(fd);
-  if (n <= 0) return;
-  buf[n] = 0;
-
-  char *save = nullptr;
-  for (char *line = strtok_r(buf, "\n", &save); line;
-       line = strtok_r(nullptr, "\n", &save)) {
-    char *text = trim_ws(line);
-    if (*text == 0 || *text == '#' || *text == ';') continue;
-    char *eq = std::strchr(text, '=');
-    if (!eq) continue;
-    *eq = 0;
-    char *key = trim_ws(text);
-    char *value = trim_ws(eq + 1);
-    if (std::strcmp(key, "control_modifier") == 0) {
-      uint32_t mask = 0;
-      if (ps5vol::modifier_mask(value, mask)) out.modifier_mask = mask;
-    } else if (std::strcmp(key, "control_axis") == 0) {
-      ps5vol::Axis a;
-      if (parse_axis(value, a)) out.axis = a;
-    }
-  }
+  std::string text;
+  if (ps5vol::web::read_config_file(kConfigPath, text) !=
+      ps5vol::web::ConfigReadStatus::Ok)
+    return;
+  const ps5vol::web::ConfigValues values = ps5vol::web::parse_config_text(text);
+  uint32_t mask = 0;
+  if (ps5vol::modifier_mask(values.control_modifier, mask))
+    out.modifier_mask = mask;
+  if (values.control_axis == "left_y")
+    out.axis = ps5vol::Axis::LeftY;
+  else if (values.control_axis == "dpad")
+    out.axis = ps5vol::Axis::Dpad;
+  else
+    out.axis = ps5vol::Axis::RightY;
 }
 
 /* Reads config on a background thread so the GamePad.GetData hook never does

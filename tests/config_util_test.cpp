@@ -2,7 +2,9 @@
 #include "config_util.hpp"
 #include <cassert>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <unistd.h>
 
 using namespace ps5vol::web;
 
@@ -60,6 +62,65 @@ int main() {
   const std::string updated = render_config("wiim_ip=10.0.0.2\n", v);
   assert(updated.find("wiim_ip=192.168.1.60\n") != std::string::npos);
   assert(updated.find("10.0.0.2") == std::string::npos);
+
+  // Parsing works even when managed keys come after >2 KiB of comments/unknown
+  // keys (the old net_bridge/watcher buffers truncated here).
+  std::string big = "# comment\n";
+  while (big.size() < 3000)
+    big += "unknown_setting=some fairly long value for padding\n";
+  big += "wiim_ip=192.168.1.70\n"
+         "wiim_scheme=http\n"
+         "step=7\n"
+         "control_modifier=l1_r1\n"
+         "control_axis=left\n"
+         "settings_pin=abcd\n"
+         "settings_pin=zzzz\n";
+  const ConfigValues parsed = parse_config_text(big);
+  assert(parsed.wiim_ip == "192.168.1.70");
+  assert(parsed.wiim_scheme == "http");
+  assert(parsed.volume_step == 7);
+  assert(parsed.control_modifier == "l1+r1");
+  assert(parsed.control_axis == "left_y");
+  assert(parsed.settings_pin == "abcd");
+
+  const ConfigValues parsed2 = parse_config_text(
+      "wiim_ip=192.168.1.80\nvolume_step=99\nwiim_scheme=ftp\n"
+      "control_modifier=bogus\ncontrol_axis=bogus\nsettings_pin=x\n");
+  assert(parsed2.wiim_ip == "192.168.1.80");
+  assert(parsed2.wiim_scheme == "https");
+  assert(parsed2.volume_step == 1);
+  assert(parsed2.control_modifier == "r3");
+  assert(parsed2.control_axis == "right_y");
+  assert(parsed2.settings_pin.empty());
+
+  // read_config_file statuses.
+  char path[] = "/tmp/ps5vol-config-util-XXXXXX";
+  const int fd = mkstemp(path);
+  assert(fd >= 0);
+  close(fd);
+  const std::string p = path;
+  std::string read_out = "junk";
+  assert(read_config_file(p, read_out) == ConfigReadStatus::Ok);
+  assert(read_out.empty());
+  {
+    FILE *f = fopen(p.c_str(), "wb");
+    assert(f);
+    fputs("wiim_ip=192.168.1.90\n", f);
+    fclose(f);
+  }
+  assert(read_config_file(p, read_out) == ConfigReadStatus::Ok);
+  assert(read_out.find("wiim_ip=192.168.1.90") != std::string::npos);
+  {
+    FILE *f = fopen(p.c_str(), "wb");
+    assert(f);
+    const std::string huge(kConfigMaxBytes + 1, 'x');
+    assert(fwrite(huge.data(), 1, huge.size(), f) == huge.size());
+    fclose(f);
+  }
+  assert(read_config_file(p, read_out) == ConfigReadStatus::TooLarge);
+  assert(read_config_file(p + ".missing", read_out) ==
+         ConfigReadStatus::Missing);
+  unlink(p.c_str());
 
   printf("config util tests passed\n");
   return 0;

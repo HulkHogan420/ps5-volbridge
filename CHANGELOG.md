@@ -1,5 +1,28 @@
 # Changelog
 
+## v1.6.1
+
+- Unified config.ini parsing/reading in shared host-testable
+  `config_util.hpp` for the settings server, network worker and ShellUI
+  watcher; all now accept the same 16 KiB limit instead of the worker/watcher
+  truncating at 2 KiB when comments/unknown keys grow the file.
+- Config reads now distinguish missing/error/oversized files; saves refuse to
+  overwrite an unreadable or oversized config instead of dropping unknown keys
+  or the PIN, and the settings status reads one config snapshot per request.
+- Fixed Test connection reporting success from a stale response after changing
+  only `wiim_scheme` (compares applied scheme as well as IP/sync).
+- Hardened HTTP parsing: duplicate `Host`, `Content-Length`, `Origin`,
+  `Referer`, `Sec-Fetch-Site` and PIN headers are rejected; embedded NULs in
+  IPs/steps are rejected; volume step parsing is strict digits only.
+- Saved config writes now fsync the directory after rename; `/data/ps5vol` is
+  created/chmodded to `0755` (the config file itself stays `0600`), avoiding
+  access() failures for payload processes with a different real uid.
+- Clarified `sceHttpCreateTemplate` auto-proxy argument usage and updated
+  networking/home-tile comments.
+- CI tags now verify a matching `CHANGELOG.md` entry; added tests for >2 KiB
+  configs, read-status handling, duplicate headers, NUL input and oversized
+  config safeguards.
+
 ## v1.6.0
 
 - Fixed concurrent settings saves racing on a fixed temp path and losing

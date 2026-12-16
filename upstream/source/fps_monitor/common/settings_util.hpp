@@ -40,6 +40,7 @@ inline std::string lower_ascii(std::string s) {
 /* IPv4 unicast addresses acceptable as a LAN target: rejects 0/8, loopback,
  * link-local, multicast and reserved/broadcast ranges. */
 inline bool valid_unicast_ipv4(const std::string &text) {
+  if (text.find('\0') != std::string::npos) return false;
   in_addr addr{};
   if (inet_pton(AF_INET, text.c_str(), &addr) != 1) return false;
   const uint32_t h = ntohl(addr.s_addr);
@@ -147,6 +148,24 @@ inline bool header_value(const char *headers, size_t len, const char *name,
   return false;
 }
 
+inline int header_count(const char *headers, size_t len, const char *name) {
+  const size_t name_len = strlen(name);
+  int count = 0;
+  size_t pos = 0;
+  while (pos < len) {
+    size_t eol = pos;
+    while (eol + 1 < len && !(headers[eol] == '\r' && headers[eol + 1] == '\n'))
+      ++eol;
+    const size_t line_len = eol - pos;
+    if (line_len > name_len &&
+        strncasecmp(headers + pos, name, name_len) == 0 &&
+        headers[pos + name_len] == ':')
+      ++count;
+    pos = eol + 2;
+  }
+  return count;
+}
+
 /* Strict non-negative decimal Content-Length value. */
 inline bool parse_content_length(const std::string &text, size_t *out) {
   if (!out || text.empty()) return false;
@@ -165,7 +184,8 @@ inline bool parse_content_length(const std::string &text, size_t *out) {
  * :port. Rejecting arbitrary DNS names blocks browser DNS-rebinding attempts
  * from treating an attacker domain as the PS5 origin. */
 inline bool host_allowed(const std::string &host_header) {
-  if (host_header.empty()) return false;
+  if (host_header.empty() || host_header.find('\0') != std::string::npos)
+    return false;
   std::string hostname = host_header;
   const size_t colon = host_header.rfind(':');
   if (colon != std::string::npos) {
@@ -191,6 +211,11 @@ inline bool host_allowed(const std::string &host_header) {
  * POST whose Origin/Referer is present and does not match http://<Host>.
  * Non-browser clients (curl, install.sh) send neither and remain allowed. */
 inline bool same_origin_post(const char *headers, size_t len) {
+  if (header_count(headers, len, "Origin") > 1 ||
+      header_count(headers, len, "Referer") > 1 ||
+      header_count(headers, len, "Host") > 1 ||
+      header_count(headers, len, "Sec-Fetch-Site") > 1)
+    return false;
   std::string origin, referer, host, fetch_site;
   const bool has_origin = header_value(headers, len, "Origin", origin);
   const bool has_referer = header_value(headers, len, "Referer", referer);

@@ -352,7 +352,8 @@ int main() {
   if (args) kernel_base = args->kdata_base_addr;
   const int priv_rc = elfldr_raise_privileges(getpid());
 
-  const int mkdir_errno = mkdir(kLogDir, 0777) == 0 ? 0 : errno;
+  const int mkdir_errno = mkdir(kLogDir, 0755) == 0 ? 0 : errno;
+  if (mkdir_errno == EEXIST) (void)chmod(kLogDir, 0755);
   onion_log_configure("PS5Vol", kLogPath);
   onion_log_configure_crash(kCrashLogPath);
   onion_notify_set_send(
