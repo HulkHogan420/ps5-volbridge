@@ -40,11 +40,11 @@ jobs:
 
       - name: Check C++ formatting
         run: |
-          if ! command -v clang-format >/dev/null 2>&1; then
+          if ! command -v clang-format-18 >/dev/null 2>&1; then
             sudo apt-get update
-            sudo apt-get install -y clang-format
+            sudo apt-get install -y clang-format-18
           fi
-          clang-format --dry-run --Werror \
+          clang-format-18 --dry-run --Werror \
             upstream/source/fps_monitor/common/button_table.hpp \
             upstream/source/fps_monitor/shellui/main.cpp \
             upstream/source/fps_monitor/shellui/vol_watcher.hpp \
