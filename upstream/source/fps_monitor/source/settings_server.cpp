@@ -1501,38 +1501,100 @@ void *client_thread(void *arg) {
   return nullptr;
 }
 
-void *server_thread(void *) {
+int open_listener_socket() {
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) return -1;
+  int one = 1;
+  (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons((uint16_t)g_port);
+  addr.sin_addr.s_addr = htonl(INADDR_ANY);
+  if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 ||
+      listen(fd, 8) != 0) {
+    const int err = errno;
+    close(fd);
+    errno = err;
+    return -1;
+  }
+  return fd;
+}
+
+int open_listener_retry() {
   int fd = -1;
   while (fd < 0) {
-    fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd >= 0) {
-      int one = 1;
-      (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-      sockaddr_in addr{};
-      addr.sin_family = AF_INET;
-      addr.sin_port = htons((uint16_t)g_port);
-      addr.sin_addr.s_addr = htonl(INADDR_ANY);
-      if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0 ||
-          listen(fd, 8) != 0) {
-        close(fd);
-        fd = -1;
-      }
-    }
+    fd = open_listener_socket();
     if (fd < 0) {
       LOG_WARN("ps5vol-web: cannot bind TCP %d errno=%d; retrying", g_port,
                errno);
       sleep(2);
     }
   }
+  return fd;
+}
+
+void *server_thread(void *) {
+  int fd = open_listener_retry();
+  int64_t last_active_ms = monotonic_ms();
   LOG_INFO("ps5vol-web: settings page on http://<PS5-IP>:%d/", g_port);
 
   for (;;) {
+    /* Poll so a listener invalidated by a network/rest-mode reset is
+     * detected and recreated even if accept() would block forever. */
+    pollfd pfd{};
+    pfd.fd = fd;
+    pfd.events = POLLIN;
+    const int pr = poll(&pfd, 1, 5000);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      LOG_WARN("ps5vol-web: listener poll failed errno=%d; recreating", errno);
+      close(fd);
+      fd = open_listener_retry();
+      last_active_ms = monotonic_ms();
+      LOG_INFO("ps5vol-web: settings page listening again on port %d", g_port);
+      continue;
+    }
+    if (pr == 0) {
+      int type = 0;
+      socklen_t type_len = sizeof(type);
+      const bool invalid =
+          getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &type_len) != 0 ||
+          type != SOCK_STREAM;
+      const int64_t now = monotonic_ms();
+      if (invalid || now - last_active_ms >= 30000) {
+        if (invalid) LOG_WARN("ps5vol-web: listener invalid; recreating");
+        close(fd);
+        fd = open_listener_retry();
+        last_active_ms = monotonic_ms();
+        if (invalid)
+          LOG_INFO("ps5vol-web: settings page listening again on port %d",
+                   g_port);
+      }
+      continue;
+    }
+    if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+      LOG_WARN("ps5vol-web: listener error revents=0x%x; recreating",
+               (unsigned)pfd.revents);
+      close(fd);
+      fd = open_listener_retry();
+      last_active_ms = monotonic_ms();
+      LOG_INFO("ps5vol-web: settings page listening again on port %d", g_port);
+      continue;
+    }
+    if (!(pfd.revents & POLLIN)) continue;
     const int client = accept(fd, nullptr, nullptr);
     if (client < 0) {
       if (errno == EINTR) continue;
-      sleep(1);
+      const int err = errno;
+      (void)err;
+      LOG_WARN("ps5vol-web: accept failed errno=%d; recreating listener", err);
+      close(fd);
+      fd = open_listener_retry();
+      last_active_ms = monotonic_ms();
+      LOG_INFO("ps5vol-web: settings page listening again on port %d", g_port);
       continue;
     }
+    last_active_ms = monotonic_ms();
     if (g_clients.fetch_add(1) >= kMaxClients) {
       g_clients.fetch_sub(1);
       close(client);

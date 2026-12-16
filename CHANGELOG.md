@@ -5,6 +5,23 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v1.6.2 — Self-healing settings listener
+
+Keeps the settings page reachable after rest mode, network resets, or any
+event that invalidates the listening socket while the host stays alive.
+
+### Fixed
+- The settings server now polls its listening socket and recreates it if
+  `accept`/socket errors occur or the socket becomes invalid. Listener errors
+  are logged instead of silently leaving port 8085 closed.
+- The listener is refreshed after a long idle period, providing recovery even
+  if a stale socket would otherwise block in `accept` forever.
+
+### Notes
+- Volume control, the watcher, and the Media-tab tile are unaffected; this
+  only restores the settings page listener. Reinstall the payload to pick up
+  the fix, or reboot when convenient.
+
 ## v1.6.1 — Config fixes and request hardening
 
 A reliability release focused on safe config handling, stricter request
