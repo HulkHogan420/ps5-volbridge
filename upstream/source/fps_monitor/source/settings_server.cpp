@@ -73,6 +73,7 @@ inline const char *config_path() {
 
 std::atomic<int> g_clients{0};
 int g_port = kPort;
+std::string g_page_cache;
 pthread_mutex_t g_config_mu = PTHREAD_MUTEX_INITIALIZER;
 
 struct ConfigGuard {
@@ -257,6 +258,9 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   var learnBaseline = -1;
   var learnDeadline = 0;
   var learnTimer = null;
+  var loadInFlight = false;
+  var forceLoadPending = false;
+  var learnPollInFlight = false;
   var LEARN_HINT = 'Click the button, then press any controller button or chord (up to 4) and release to bind it.';
 
   function apiFetch(url, opts) {
@@ -317,27 +321,37 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     if (!listening) modBtn.textContent = idsToLabel(modEl.value);
   }
 
+  function setText(el, text) {
+    if (el && el.textContent !== text) el.textContent = text;
+  }
+
+  function setHtml(el, html) {
+    if (el && el.innerHTML !== html) el.innerHTML = html;
+  }
+
   function showMsg(text, cls) {
-    msgEl.textContent = text || '';
-    msgEl.className = 'msg' + (cls ? ' ' + cls : '');
+    setText(msgEl, text || '');
+    var clsName = 'msg' + (cls ? ' ' + cls : '');
+    if (msgEl.className !== clsName) msgEl.className = clsName;
   }
 
   function renderStatus(j) {
     var configured = !!(j.wiim_ip && j.wiim_ip.length);
     var ok = !!(j.synced && configured);
-    statusEl.className = 'card status ' + (ok ? 'ok' : (configured ? 'warn' : 'off'));
+    var clsName = 'card status ' + (ok ? 'ok' : (configured ? 'warn' : 'off'));
+    if (statusEl.className !== clsName) statusEl.className = clsName;
     if (!configured) {
-      statusEl.innerHTML = '<strong>Not configured.</strong><br><span>Enter the WiiM IP address below and save.</span>';
+      setHtml(statusEl, '<strong>Not configured.</strong><br><span>Enter the WiiM IP address below and save.</span>');
       return;
     }
     if (!ok) {
-      statusEl.innerHTML = '<strong>Not reachable yet</strong><br><span>Trying ' + j.wiim_ip + '. Check the IP, network and that the WiiM is powered on.</span>';
+      setHtml(statusEl, '<strong>Not reachable yet</strong><br><span>Trying ' + j.wiim_ip + '. Check the IP, network and that the WiiM is powered on.</span>');
       return;
     }
     var age = (typeof j.age_ms === 'number' && j.age_ms >= 0) ? Math.round(j.age_ms / 1000) : '?';
     var mute = j.mute ? 'muted' : 'unmuted';
-    statusEl.innerHTML = '<strong>Connected</strong> to ' + j.wiim_ip +
-      '<br><span>Volume ' + j.volume + ' / 100 &middot; ' + mute + ' &middot; synced ' + age + 's ago</span>';
+    setHtml(statusEl, '<strong>Connected</strong> to ' + j.wiim_ip +
+      '<br><span>Volume ' + j.volume + ' / 100 &middot; ' + mute + ' &middot; synced ' + age + 's ago</span>');
   }
 
   function showPinGate(locked) {
@@ -348,7 +362,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       if (!pinCardShown) {
         pinCardShown = true;
         statusEl.className = 'card status off';
-        statusEl.innerHTML = '<strong>Settings locked.</strong><br><span>Enter the settings PIN to continue.</span>';
+        setHtml(statusEl, '<strong>Settings locked.</strong><br><span>Enter the settings PIN to continue.</span>');
         pinInput.focus();
       }
     } else {
@@ -409,15 +423,20 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     var tileText = j.tile_busy ? (j.tile_on ? 'adding' : 'removing')
                                : (j.tile_on ? 'installed' : 'not installed');
     if (j.tile_error) tileText += ' - ' + j.tile_error;
-    runtimeEl.textContent = 'Watcher: ' + watcherText + ' \u00b7 Tile: ' + tileText;
+    setText(runtimeEl, 'Watcher: ' + watcherText + ' \u00b7 Tile: ' + tileText);
 
     var ev = eventLabel(j.last_event);
     var evText = ev ? ev + ageText(j.last_event_age_ms) : 'none';
     var errText = j.last_error ? j.last_error + ageText(j.last_error_age_ms) : 'none';
-    activityEl.textContent = 'Last event: ' + evText + ' \u00b7 Last WiiM error: ' + errText;
+    setText(activityEl, 'Last event: ' + evText + ' \u00b7 Last WiiM error: ' + errText);
   }
 
   function load(forceFields) {
+    if (loadInFlight) {
+      if (forceFields) forceLoadPending = true;
+      return;
+    }
+    loadInFlight = true;
     apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
       if (r.status === 401 || r.status === 429) {
         sessionPin = '';
@@ -426,13 +445,18 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
           pinMsg.textContent = 'Too many PIN attempts; wait a few seconds and try again.';
         return null;
       }
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          throw new Error(j.error || ('HTTP ' + r.status));
+        });
+      }
       return r.json();
     }).then(function (j) {
       if (!j) return;
       showPinGate(false);
-      if (j.version) versionEl.textContent = j.version;
-      if (pinStateEl) pinStateEl.textContent = 'PIN protection: ' + (j.pin_set ? 'On' : 'Off');
+      if (j.version) setText(versionEl, j.version);
+      if (pinStateEl)
+        setText(pinStateEl, 'PIN protection: ' + (j.pin_set ? 'On' : 'Off'));
       renderRuntime(j);
       if (!listening && (forceFields || !dirty)) {
         ipEl.value = j.wiim_ip || '';
@@ -444,7 +468,13 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       renderStatus(j);
     }).catch(function (e) {
       statusEl.className = 'card status off';
-      statusEl.textContent = 'Settings service unavailable: ' + e.message;
+      setText(statusEl, 'Settings service unavailable: ' + e.message);
+    }).finally(function () {
+      loadInFlight = false;
+      if (forceLoadPending) {
+        forceLoadPending = false;
+        load(true);
+      }
     });
   }
 
@@ -477,18 +507,19 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       if (!listening) return;
       learnBaseline = base.completed_seq || 0;
       learnTimer = setInterval(function () {
-        if (!listening) return;
+        if (!listening || learnPollInFlight) return;
         if (Date.now() > learnDeadline) {
           stopLearning('No controller input detected. Click to try again.');
           return;
         }
+        learnPollInFlight = true;
         apiFetch('/api/learn', { cache: 'no-store' }).then(function (r) {
           if (!r.ok) throw new Error('HTTP ' + r.status);
           return r.json();
         }).then(function (j) {
           if (!listening) return;
           if (j.current_mask) {
-            learnMsg.textContent = 'Holding: ' + maskToLabel(j.current_mask) + ' - release to confirm.';
+            setText(learnMsg, 'Holding: ' + maskToLabel(j.current_mask) + ' - release to confirm.');
             return;
           }
           if (typeof j.completed_seq === 'number' && j.completed_seq > learnBaseline) {
@@ -507,7 +538,9 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
             showMsg('');
             stopLearning('Captured ' + maskToLabel(mask) + '. Click Save & apply to use it.');
           }
-        }).catch(function () {});
+        }).catch(function () {}).finally(function () {
+          learnPollInFlight = false;
+        });
       }, 100);
     }).catch(function (e) {
       stopLearning('Could not start capture: ' + e.message);
@@ -575,7 +608,8 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       if (data.clearPin) sessionPin = '';
       else if (data.newPin) sessionPin = data.newPin;
     }
-    if (pinStateEl) pinStateEl.textContent = 'PIN protection: ' + (sessionPin ? 'On' : 'Off');
+    if (pinStateEl)
+      setText(pinStateEl, 'PIN protection: ' + (sessionPin ? 'On' : 'Off'));
     newPinEl.value = '';
     clearPinEl.checked = false;
   }
@@ -641,7 +675,9 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
         apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
           return r.json();
         }).then(function (j) {
-          if (j.wiim_ip === data.ip && j.wiim_scheme === data.scheme && j.synced) {
+          if (j.wiim_ip === data.ip &&
+              (j.applied_wiim_scheme || j.wiim_scheme) === data.scheme &&
+              j.synced) {
             showMsg('Connected to ' + data.ip + ' - volume ' + j.volume + '/100.', 'good');
             saveBtn.disabled = false;
             testBtn.disabled = false;
@@ -703,7 +739,11 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     logsBtn.disabled = true;
     logsRefreshBtn.disabled = true;
     apiFetch('/api/logs', { cache: 'no-store' }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          throw new Error(j.error || ('HTTP ' + r.status));
+        });
+      }
       return r.json();
     }).then(function (j) {
       var text = '== volbridge.log ==\n' + (j.host || '(empty)') +
@@ -780,7 +820,14 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   });
 
   load(true);
-  setInterval(function () { load(false); }, 2000);
+  setInterval(function () {
+    if (!document.hidden) load(false);
+  }, 2000);
+  if (document.addEventListener) {
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) load(false);
+    });
+  }
 })();
 </script>
 </body>
@@ -955,12 +1002,10 @@ bool write_config(const std::string &ip, int step, const std::string &scheme,
   return true;
 }
 
-void respond_config(int fd) {
+void respond_config(int fd, const ConfigValues &cfg) {
   NetBridgeState s{};
   net_bridge_get_state(&s);
-  ConfigValues cfg;
-  (void)load_config_values(cfg);
-  const std::string scheme =
+  const std::string applied_scheme =
       s.wiim_scheme[0] ? std::string(s.wiim_scheme) : cfg.wiim_scheme;
   const bool configured = s.wiim_ip[0] != 0;
   const bool synced = configured && s.synced;
@@ -970,20 +1015,21 @@ void respond_config(int fd) {
   snprintf(
       head, sizeof(head),
       "{\"version\":\"%s\",\"wiim_ip\":\"%s\",\"wiim_scheme\":\"%s\","
-      "\"volume_step\":%d,\"control_modifier\":\"%s\","
-      "\"control_axis\":\"%s\",\"pin_set\":%s,\"synced\":%s,"
-      "\"volume\":%d,\"mute\":%s,\"age_ms\":%lld,\"watcher_online\":%s,"
-      "\"watcher_pid\":%d,\"shell_pid\":%d,\"inject_failures\":%d,"
-      "\"inject_gave_up\":%s,\"tile_on\":%s,\"tile_busy\":%s,"
-      "\"tile_error\":\"",
-      ps5vol::kVersion, configured ? s.wiim_ip : "", scheme.c_str(),
-      s.volume_step > 0 ? s.volume_step : 1, cfg.control_modifier.c_str(),
-      cfg.control_axis.c_str(), cfg.settings_pin.empty() ? "false" : "true",
-      synced ? "true" : "false", synced ? s.volume : -1,
-      (synced && s.mute) ? "true" : "false", synced ? s.last_sync_age_ms : -1LL,
-      rt.watcher_online ? "true" : "false", rt.watcher_pid, rt.shell_pid,
-      rt.inject_failures, rt.inject_gave_up ? "true" : "false",
-      tile.on ? "true" : "false", tile.busy ? "true" : "false");
+      "\"applied_wiim_scheme\":\"%s\",\"volume_step\":%d,"
+      "\"control_modifier\":\"%s\",\"control_axis\":\"%s\","
+      "\"pin_set\":%s,\"synced\":%s,\"volume\":%d,\"mute\":%s,"
+      "\"age_ms\":%lld,\"watcher_online\":%s,\"watcher_pid\":%d,"
+      "\"shell_pid\":%d,\"inject_failures\":%d,\"inject_gave_up\":%s,"
+      "\"tile_on\":%s,\"tile_busy\":%s,\"tile_error\":\"",
+      ps5vol::kVersion, configured ? s.wiim_ip : "", cfg.wiim_scheme.c_str(),
+      applied_scheme.c_str(), s.volume_step > 0 ? s.volume_step : 1,
+      cfg.control_modifier.c_str(), cfg.control_axis.c_str(),
+      cfg.settings_pin.empty() ? "false" : "true", synced ? "true" : "false",
+      synced ? s.volume : -1, (synced && s.mute) ? "true" : "false",
+      synced ? s.last_sync_age_ms : -1LL, rt.watcher_online ? "true" : "false",
+      rt.watcher_pid, rt.shell_pid, rt.inject_failures,
+      rt.inject_gave_up ? "true" : "false", tile.on ? "true" : "false",
+      tile.busy ? "true" : "false");
   std::string json(head);
   json += ps5vol::json_escape(tile.error);
   char tail[256];
@@ -1432,16 +1478,20 @@ void handle_connection(int fd) {
   }
 
   /* Optional PIN gate for every /api/ endpoint (the HTML page itself stays
-   * readable so it can show the unlock prompt). */
+   * readable so it can show the unlock prompt). Load the config once per
+   * request and reuse it for /api/config. */
+  ConfigValues api_cfg;
   if (strncmp(target, "/api/", 5) == 0) {
-    ConfigValues cfg;
-    const ConfigReadStatus status = load_config_values(cfg);
+    const ConfigReadStatus status = load_config_values(api_cfg);
     if (status == ConfigReadStatus::Error ||
         status == ConfigReadStatus::TooLarge) {
-      respond_error(fd, 500, "could not read config.ini");
+      respond_error(fd, 500,
+                    status == ConfigReadStatus::TooLarge
+                        ? "config.ini is too large"
+                        : "could not read config.ini");
       return;
     }
-    if (!cfg.settings_pin.empty()) {
+    if (!api_cfg.settings_pin.empty()) {
       if (header_count(buf, header_end, "X-PS5Vol-Pin") > 1) {
         respond_error(fd, 400, "duplicate PIN header");
         return;
@@ -1454,7 +1504,7 @@ void handle_connection(int fd) {
       std::string supplied_pin;
       const bool supplied =
           header_value(buf, header_end, "X-PS5Vol-Pin", supplied_pin);
-      if (!supplied || supplied_pin != cfg.settings_pin) {
+      if (!supplied || supplied_pin != api_cfg.settings_pin) {
         if (supplied && !supplied_pin.empty()) pin_record_failure(peer_ip, now);
         respond_error(fd, 401, "PIN required");
         return;
@@ -1465,10 +1515,10 @@ void handle_connection(int fd) {
 
   if (strcmp(method, "GET") == 0) {
     if (strcmp(target, "/") == 0 || strcmp(target, "/index.html") == 0) {
-      const std::string page = build_page();
-      respond(fd, 200, "text/html; charset=utf-8", page.data(), page.size());
+      respond(fd, 200, "text/html; charset=utf-8", g_page_cache.data(),
+              g_page_cache.size());
     } else if (strcmp(target, "/api/config") == 0) {
-      respond_config(fd);
+      respond_config(fd, api_cfg);
     } else if (strcmp(target, "/api/learn") == 0) {
       respond_learn(fd);
     } else if (strcmp(target, "/api/logs") == 0) {
@@ -1615,6 +1665,7 @@ void *server_thread(void *) {
 } // namespace
 
 int settings_server_start(void) {
+  g_page_cache = build_page();
 #ifdef PS5VOL_HOST_TESTS
   const char *port_env = getenv("PS5VOL_SETTINGS_PORT");
   if (port_env && *port_env) {

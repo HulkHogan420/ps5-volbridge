@@ -16,7 +16,7 @@ def main() -> int:
     tag, changelog_path, title_path, notes_path = sys.argv[1:]
     text = pathlib.Path(changelog_path).read_text(encoding="utf-8")
     pattern = re.compile(
-        rf"^## {re.escape(tag)}(?:[^\n]*)\n(.*?)(?=^## |\Z)",
+        rf"^## {re.escape(tag)}(?=[ \t\r\n]|$)[^\n]*\n(.*?)(?=^## |\Z)",
         re.MULTILINE | re.DOTALL,
     )
     match = pattern.search(text)

@@ -93,6 +93,23 @@ int main() {
   assert(parsed2.control_axis == "right_y");
   assert(parsed2.settings_pin.empty());
 
+  // Scanner whitespace/CRLF/duplicate/prefix edge cases.
+  const ConfigValues parsed3 = parse_config_text("  # indented comment\r\n"
+                                                 " step = 3 \r\n"
+                                                 "volume_step=4\n"
+                                                 "wiim_ip_extra=192.168.1.99\n"
+                                                 "wiim_ip = 192.168.1.88 \r\n"
+                                                 "wiim_ip=192.168.1.89\n"
+                                                 "control_modifier = l1 + r1\n"
+                                                 "control_axis\t=\td-pad\n"
+                                                 "settings_pin= abcd \n"
+                                                 "no_equals_here\n");
+  assert(parsed3.volume_step == 4);
+  assert(parsed3.wiim_ip == "192.168.1.89");
+  assert(parsed3.control_modifier == "l1+r1");
+  assert(parsed3.control_axis == "dpad");
+  assert(parsed3.settings_pin == "abcd");
+
   // read_config_file statuses.
   char path[] = "/tmp/ps5vol-config-util-XXXXXX";
   const int fd = mkstemp(path);

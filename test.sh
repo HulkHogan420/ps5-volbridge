@@ -68,8 +68,35 @@ cd "${ROOT}"
 node tests/check_page_js.js
 node tests/page_behavior_test.js
 python3 tests/install_test.py
-python3 tools/extract_release_notes.py v1.6.1 CHANGELOG.md \
+
+cat > "${TMP_DIR}/CHANGELOG.md" <<'EOF'
+# Changelog
+
+## v1.6.10 — Newer release
+
+Newer body.
+
+## v1.6.1 — Older release
+
+Older body.
+EOF
+python3 tools/extract_release_notes.py v1.6.1 "${TMP_DIR}/CHANGELOG.md" \
   "${TMP_DIR}/title.txt" "${TMP_DIR}/notes.md"
-grep -q "^# PS5 Volume Bridge v1.6.1" "${TMP_DIR}/notes.md"
+grep -qx "PS5 Volume Bridge v1.6.1 — Older release" "${TMP_DIR}/title.txt"
+grep -qx "Older body." "${TMP_DIR}/notes.md"
+if grep -q "Newer body." "${TMP_DIR}/notes.md"; then
+  echo "v1.6.1 notes leaked the v1.6.10 section" >&2
+  exit 1
+fi
+python3 tools/extract_release_notes.py v1.6.10 "${TMP_DIR}/CHANGELOG.md" \
+  "${TMP_DIR}/title.txt" "${TMP_DIR}/notes.md"
+grep -qx "PS5 Volume Bridge v1.6.10 — Newer release" "${TMP_DIR}/title.txt"
+grep -qx "Newer body." "${TMP_DIR}/notes.md"
+if python3 tools/extract_release_notes.py v1.6 \
+  "${TMP_DIR}/CHANGELOG.md" "${TMP_DIR}/title.txt" "${TMP_DIR}/notes.md" \
+  2>/dev/null; then
+  echo "v1.6 should not match a changelog heading" >&2
+  exit 1
+fi
 
 echo "all host tests passed"

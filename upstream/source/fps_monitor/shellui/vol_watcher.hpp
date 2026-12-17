@@ -70,6 +70,39 @@ inline bool near_centre(float y) {
   return y <= kTiltOff && y >= -kTiltOff;
 }
 
+/* True when pad_update() would read the timestamp for this input. When false
+ * the timestamp has no effect on events or state, so the hot GamePad.GetData
+ * hook can skip clock_gettime() and pass any placeholder value. */
+inline bool pad_update_needs_time(const PadState &s, uint32_t buttons,
+                                  const Controls &controls, float right_y,
+                                  float left_y) {
+  if (buttons & kIntercepted) return false;
+  if (s.clicks > 0) return true;
+
+  const uint32_t mask =
+      controls.modifier_mask != 0 ? controls.modifier_mask : kR3;
+  const bool mod_down = (buttons & mask) == mask;
+  if (mod_down != s.mod_prev) return true;
+  if (!mod_down) return false;
+
+  const float y = axis_y(controls, buttons, right_y, left_y);
+  const bool armed = s.mod_armed || near_centre(y);
+  if (!armed) return false;
+
+  int8_t want = 0;
+  if (y >= kTiltOn)
+    want = 1;
+  else if (y <= -kTiltOn)
+    want = -1;
+  else if (s.dir_latch == 1 && y > kTiltOff)
+    want = 1;
+  else if (s.dir_latch == -1 && y < -kTiltOff)
+    want = -1;
+  if (want == 0) return false;
+  if (want != s.dir_latch) return true;
+  return s.next_repeat_ms != 0;
+}
+
 /* Feed one GamePad.GetData result. Returns the number of events written to
  * out (at most 1 currently). Events are 'U', 'D' or 'M'. */
 inline int pad_update(PadState &s, uint32_t buttons, const Controls &controls,

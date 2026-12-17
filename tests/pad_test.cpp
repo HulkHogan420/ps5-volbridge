@@ -83,6 +83,45 @@ int main() {
   assert(step(i, kR3 | kIntercepted, def, 0.9f, 0, 0) == 0);
   assert(step(i, kR3, def, 0.9f, 0, 10) == 0);
 
+  // Lazy-timestamp helper: idle frames and arms without events need no clock.
+  PadState lazy;
+  assert(!pad_update_needs_time(lazy, 0, def, 0.0f, 0.0f));
+  assert(!pad_update_needs_time(lazy, kCross, def, 0.9f, 0.0f));
+  assert(pad_update_needs_time(lazy, kR3, def, 0.0f, 0.0f)); // press edge
+  assert(step(lazy, kR3, def, 0.0f, 0.0f, 10) == 0);
+  assert(!pad_update_needs_time(lazy, kR3, def, 0.0f, 0.0f));
+  assert(pad_update_needs_time(lazy, kR3, def, 0.8f, 0.0f));
+  assert(step(lazy, kR3, def, 0.8f, 0.0f, 20) == 1);
+  // Repeat check reads the clock while held, including hysteresis band.
+  assert(pad_update_needs_time(lazy, kR3, def, 0.8f, 0.0f));
+  assert(pad_update_needs_time(lazy, kR3, def, 0.5f, 0.0f));
+  assert(!pad_update_needs_time(lazy, kR3, def, 0.0f, 0.0f));
+  // Releasing the modifier is an edge and needs the clock.
+  assert(pad_update_needs_time(lazy, 0, def, 0.0f, 0.0f));
+  PadState clicks;
+  clicks.clicks = 1;
+  assert(pad_update_needs_time(clicks, 0, def, 0.0f, 0.0f));
+  assert(!pad_update_needs_time(clicks, kIntercepted, def, 0.0f, 0.0f));
+
+  // When the helper says no timestamp is needed, arbitrary timestamps must
+  // produce the same state and events (no hidden time dependence).
+  {
+    PadState a{}, b{};
+    a.mod_prev = b.mod_prev = true;
+    a.mod_armed = b.mod_armed = true;
+    a.dir_latch = b.dir_latch = 1;
+    a.next_repeat_ms = b.next_repeat_ms = 0;
+    char ea[4] = {}, eb[4] = {};
+    assert(!pad_update_needs_time(a, kR3, def, 0.0f, 0.0f));
+    assert(pad_update(a, kR3, def, 0.0f, 0.0f, 0, ea) == 0);
+    assert(pad_update(b, kR3, def, 0.0f, 0.0f, 999999, eb) == 0);
+    assert(a.mod_prev == b.mod_prev);
+    assert(a.mod_armed == b.mod_armed);
+    assert(a.dir_latch == b.dir_latch);
+    assert(a.next_repeat_ms == b.next_repeat_ms);
+    assert(a.mod_tilted == b.mod_tilted);
+  }
+
   printf("pad logic tests passed\n");
   return 0;
 }

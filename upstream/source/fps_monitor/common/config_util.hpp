@@ -13,6 +13,7 @@
 
 #include <cerrno>
 #include <cstddef>
+#include <cstring>
 #include <fcntl.h>
 #include <string>
 #include <unistd.h>
@@ -76,29 +77,56 @@ inline void trim_config_line(std::string &s) {
 inline ConfigValues parse_config_text(const std::string &text) {
   ConfigValues v;
   bool seen_pin = false;
-  size_t pos = 0;
-  while (pos < text.size()) {
-    size_t nl = text.find('\n', pos);
-    std::string line = text.substr(
-        pos, nl == std::string::npos ? std::string::npos : nl - pos);
-    pos = nl == std::string::npos ? text.size() : nl + 1;
-    trim_config_line(line);
-    if (line.empty() || line[0] == '#' || line[0] == ';') continue;
-    const size_t eq = line.find('=');
-    if (eq == std::string::npos) continue;
-    std::string key = line.substr(0, eq);
-    std::string value = line.substr(eq + 1);
-    trim_config_line(key);
-    trim_config_line(value);
-    if (key == "wiim_ip") {
-      v.wiim_ip = value;
-    } else if (key == "wiim_scheme") {
-      if (value == "http" || value == "https") v.wiim_scheme = value;
-    } else if (key == "volume_step" || key == "step") {
-      if (value.empty() || value.size() > 2) continue;
+  const auto is_space = [](char c) {
+    return c == ' ' || c == '\t' || c == '\r';
+  };
+  size_t line_begin = 0;
+  while (line_begin < text.size()) {
+    const size_t nl = text.find('\n', line_begin);
+    const size_t line_end = nl == std::string::npos ? text.size() : nl;
+    const size_t next_begin = nl == std::string::npos ? text.size() : nl + 1;
+
+    size_t a = line_begin;
+    size_t b = line_end;
+    while (a < b && is_space(text[a]))
+      ++a;
+    while (b > a && is_space(text[b - 1]))
+      --b;
+    line_begin = next_begin;
+    if (a >= b || text[a] == '#' || text[a] == ';') continue;
+
+    size_t eq = a;
+    while (eq < b && text[eq] != '=')
+      ++eq;
+    if (eq >= b) continue;
+    size_t ka = a, kb = eq;
+    size_t va = eq + 1, vb = b;
+    while (ka < kb && is_space(text[ka]))
+      ++ka;
+    while (kb > ka && is_space(text[kb - 1]))
+      --kb;
+    while (va < vb && is_space(text[va]))
+      ++va;
+    while (vb > va && is_space(text[vb - 1]))
+      --vb;
+    const size_t klen = kb - ka;
+    const size_t vlen = vb - va;
+    const auto key_is = [&](const char *name, size_t name_len) {
+      return klen == name_len && text.compare(ka, klen, name) == 0;
+    };
+    if (key_is("wiim_ip", 7)) {
+      v.wiim_ip.assign(text, va, vlen);
+    } else if (key_is("wiim_scheme", 11)) {
+      if (vlen == 4 && text.compare(va, 4, "http") == 0)
+        v.wiim_scheme = "http";
+      else if (vlen == 5 && text.compare(va, 5, "https") == 0)
+        v.wiim_scheme = "https";
+    } else if (key_is("volume_step", 11) || key_is("step", 4)) {
+      if (vlen == 0 || vlen > 2) continue;
       int step = 0;
       bool ok = true;
-      for (const char c : value) {
+      for (size_t i = va; i < vb; ++i) {
+        const char c = text[i];
         if (c < '0' || c > '9') {
           ok = false;
           break;
@@ -106,16 +134,21 @@ inline ConfigValues parse_config_text(const std::string &text) {
         step = step * 10 + (c - '0');
       }
       if (ok && step >= 1 && step <= 20) v.volume_step = step;
-    } else if (key == "control_modifier") {
+    } else if (key_is("control_modifier", 16)) {
+      const std::string value(text, va, vlen);
       const std::string canon = ps5vol::canonical_modifier(value);
       if (!canon.empty()) v.control_modifier = canon;
-    } else if (key == "control_axis") {
+    } else if (key_is("control_axis", 12)) {
+      const std::string value(text, va, vlen);
       const std::string axis = normalize_axis(value);
       if (!axis.empty()) v.control_axis = axis;
-    } else if (key == "settings_pin") {
-      if (!seen_pin && valid_pin(value)) {
-        v.settings_pin = value;
-        seen_pin = true;
+    } else if (key_is("settings_pin", 12)) {
+      if (!seen_pin) {
+        const std::string value(text, va, vlen);
+        if (valid_pin(value)) {
+          v.settings_pin = value;
+          seen_pin = true;
+        }
       }
     }
   }

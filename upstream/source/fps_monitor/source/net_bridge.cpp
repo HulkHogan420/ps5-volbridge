@@ -117,6 +117,24 @@ struct Config {
   int step = kDefaultVolumeStep;
 };
 
+enum class ConfigLoadResult { Ok, Missing, Error, TooLarge, InvalidIp };
+
+const char *config_load_problem(ConfigLoadResult result) {
+  switch (result) {
+  case ConfigLoadResult::Ok:
+    return "ok";
+  case ConfigLoadResult::Missing:
+    return "config file is missing";
+  case ConfigLoadResult::Error:
+    return "config file could not be read";
+  case ConfigLoadResult::TooLarge:
+    return "config file is too large";
+  case ConfigLoadResult::InvalidIp:
+    return "no valid wiim_ip in config file";
+  }
+  return "unknown config error";
+}
+
 Config g_cfg;
 bool g_cfg_valid = false;
 
@@ -157,6 +175,8 @@ int64_t g_snapshot_sync_ms = 0;
 int64_t g_snapshot_event_ms = 0;
 int64_t g_snapshot_error_ms = 0;
 std::atomic_bool g_reload_requested{false};
+int g_wake_read_fd = -1;
+std::atomic<int> g_wake_write_fd{-1};
 
 /* Raw primary-controller button capture from the watcher (UDP 39033). */
 pthread_mutex_t g_raw_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -222,26 +242,32 @@ void apply_config(const Config &next) {
 }
 
 /* Reads wiim_ip, wiim_scheme and volume_step from config.ini into out. Does
- * not touch the active configuration; returns false when the file cannot be
- * read or has no valid IPv4 address. */
-bool read_config(Config &out) {
+ * not touch the active configuration; reports why the file was rejected so
+ * startup/reload logs can distinguish missing, unreadable, oversize and
+ * invalid-IP configs. */
+ConfigLoadResult read_config(Config &out) {
   out.ip[0] = 0;
   snprintf(out.scheme, sizeof(out.scheme), "https");
   out.step = kDefaultVolumeStep;
 
   std::string text;
-  if (ps5vol::web::read_config_file(kConfigPath, text) !=
-      ps5vol::web::ConfigReadStatus::Ok)
-    return false;
+  const ps5vol::web::ConfigReadStatus status =
+      ps5vol::web::read_config_file(kConfigPath, text);
+  if (status == ps5vol::web::ConfigReadStatus::Missing)
+    return ConfigLoadResult::Missing;
+  if (status == ps5vol::web::ConfigReadStatus::Error)
+    return ConfigLoadResult::Error;
+  if (status == ps5vol::web::ConfigReadStatus::TooLarge)
+    return ConfigLoadResult::TooLarge;
   const ps5vol::web::ConfigValues values = ps5vol::web::parse_config_text(text);
   if (!ps5vol::web::valid_unicast_ipv4(values.wiim_ip)) {
     out.ip[0] = 0;
-    return false;
+    return ConfigLoadResult::InvalidIp;
   }
   snprintf(out.ip, sizeof(out.ip), "%s", values.wiim_ip.c_str());
   snprintf(out.scheme, sizeof(out.scheme), "%s", values.wiim_scheme.c_str());
   out.step = values.volume_step;
-  return true;
+  return ConfigLoadResult::Ok;
 }
 
 int ssl_accept_all(void) {
@@ -525,15 +551,31 @@ int open_udp_on(uint16_t port) {
   return fd;
 }
 
+void drain_wake_pipe(int fd) {
+  if (fd < 0) return;
+  char buf[32];
+  for (;;) {
+    const ssize_t n = read(fd, buf, sizeof(buf));
+    if (n > 0) continue;
+    if (n < 0 && errno == EINTR) continue;
+    break;
+  }
+}
+
 void *net_worker(void *) {
+  const int wake_fd = g_wake_read_fd;
   bool warned_config = false;
+  ConfigLoadResult last_load_result = ConfigLoadResult::Missing;
   Config initial;
-  while (!read_config(initial)) {
-    if (!warned_config) {
-      LOG_ERROR("ps5vol-net: no valid wiim_ip in %s; create the file or use "
-                "the settings page at http://<PS5-IP>:8085/",
-                kConfigPath);
+  for (;;) {
+    const ConfigLoadResult result = read_config(initial);
+    if (result == ConfigLoadResult::Ok) break;
+    if (!warned_config || result != last_load_result) {
+      LOG_ERROR("ps5vol-net: %s (%s); create/fix it or use the settings page "
+                "at http://<PS5-IP>:8085/",
+                config_load_problem(result), kConfigPath);
       warned_config = true;
+      last_load_result = result;
     }
     sleep(2);
   }
@@ -562,39 +604,72 @@ void *net_worker(void *) {
 
   (void)http_open(); /* failures are retried by the loop below */
 
-  for (;;) {
-    if (g_reload_requested.exchange(false)) {
-      Config next;
-      if (read_config(next)) {
-        const bool endpoint_changed = strcmp(g_cfg.ip, next.ip) != 0 ||
-                                      strcmp(g_cfg.scheme, next.scheme) != 0;
-        const bool changed =
-            !g_cfg_valid || endpoint_changed || g_cfg.step != next.step;
-        if (changed) {
-          apply_config(next);
-          LOG_INFO("ps5vol-net: reloaded config: WiiM at %s://%s, "
-                   "volume_step=%d%s",
-                   g_cfg.scheme, g_cfg.ip, g_cfg.step,
-                   endpoint_changed ? " (reconnecting)" : "");
-        }
-      } else {
-        LOG_WARN("ps5vol-net: config reload rejected (invalid wiim_ip); "
-                 "keeping previous configuration");
+  const auto handle_reload_request = [&]() {
+    if (!g_reload_requested.exchange(false, std::memory_order_acq_rel)) return;
+    Config next;
+    const ConfigLoadResult result = read_config(next);
+    if (result == ConfigLoadResult::Ok) {
+      const bool endpoint_changed = strcmp(g_cfg.ip, next.ip) != 0 ||
+                                    strcmp(g_cfg.scheme, next.scheme) != 0;
+      const bool changed =
+          !g_cfg_valid || endpoint_changed || g_cfg.step != next.step;
+      if (changed) {
+        apply_config(next);
+        LOG_INFO("ps5vol-net: reloaded config: WiiM at %s://%s, "
+                 "volume_step=%d%s",
+                 g_cfg.scheme, g_cfg.ip, g_cfg.step,
+                 endpoint_changed ? " (reconnecting)" : "");
       }
-      publish_state();
+    } else {
+      LOG_WARN("ps5vol-net: config reload rejected (%s); keeping previous "
+               "configuration",
+               config_load_problem(result));
     }
+    publish_state();
+  };
 
-    struct pollfd pfds[2]{};
+  for (;;) {
+    handle_reload_request();
+
+    const int64_t deadline_now = monotonic_ms();
+    const int64_t next_due = g_synced ? g_last_sync_ms + kSyncIdleMs
+                                      : g_last_attempt_ms + kSyncMaxAgeMs;
+    int timeout_ms = 0;
+    if (next_due > deadline_now) {
+      const int64_t wait = next_due - deadline_now;
+      timeout_ms = wait > 60000 ? 60000 : (int)wait;
+    }
+    if (wake_fd < 0 && timeout_ms > 200) timeout_ms = 200;
+
+    struct pollfd pfds[3]{};
     pfds[0].fd = udp;
     pfds[0].events = POLLIN;
     nfds_t nfds = 1;
+    int raw_idx = -1;
     if (raw >= 0) {
-      pfds[1].fd = raw;
-      pfds[1].events = POLLIN;
-      nfds = 2;
+      raw_idx = (int)nfds;
+      pfds[raw_idx].fd = raw;
+      pfds[raw_idx].events = POLLIN;
+      ++nfds;
     }
-    const int pr = poll(pfds, nfds, 200);
-    int64_t now = monotonic_ms();
+    int wake_idx = -1;
+    if (wake_fd >= 0) {
+      wake_idx = (int)nfds;
+      pfds[wake_idx].fd = wake_fd;
+      pfds[wake_idx].events = POLLIN;
+      ++nfds;
+    }
+    int pr = poll(pfds, nfds, timeout_ms);
+    if (pr < 0 && errno == EINTR) continue;
+    if (pr < 0) {
+      log_throttled(monotonic_ms(), "poll failed errno=%d", errno);
+      usleep(200 * 1000);
+      continue;
+    }
+    if (pr > 0 && wake_idx >= 0 && (pfds[wake_idx].revents & POLLIN)) {
+      drain_wake_pipe(wake_fd);
+      handle_reload_request();
+    }
     if (pr > 0 && (pfds[0].revents & POLLIN)) {
       char buf[16];
       const ssize_t n = recv(udp, buf, sizeof(buf), 0);
@@ -607,7 +682,7 @@ void *net_worker(void *) {
         publish_state();
       }
     }
-    if (raw >= 0 && pr > 0 && (pfds[1].revents & POLLIN)) {
+    if (raw_idx >= 0 && pr > 0 && (pfds[raw_idx].revents & POLLIN)) {
       unsigned char packet[16];
       const ssize_t n = recv(raw, packet, sizeof(packet), 0);
       if (n >= 4) {
@@ -619,16 +694,20 @@ void *net_worker(void *) {
       }
     }
 
-    now = monotonic_ms();
+    int64_t now = monotonic_ms();
     if (g_synced && now - g_last_sync_ms >= kSyncIdleMs) {
       if (g_conn >= 0 || http_open()) {
         if (!sync_status(now)) {
           http_reset();
           g_synced = false;
         }
+      } else {
+        g_synced = false;
+        g_last_attempt_ms = now;
       }
       publish_state();
     } else if (!g_synced && now - g_last_attempt_ms >= kSyncMaxAgeMs) {
+      g_last_attempt_ms = now;
       if (g_conn >= 0 || http_open()) {
         if (!sync_status(now)) {
           http_reset();
@@ -643,10 +722,26 @@ void *net_worker(void *) {
 } // namespace
 
 int net_bridge_start(void) {
+  int wake_pipe[2] = {-1, -1};
+  if (pipe(wake_pipe) == 0) {
+    for (int fd : wake_pipe) {
+      const int flags = fcntl(fd, F_GETFL, 0);
+      if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    }
+    g_wake_read_fd = wake_pipe[0];
+    g_wake_write_fd.store(wake_pipe[1], std::memory_order_release);
+  } else {
+    LOG_WARN("ps5vol-net: wake pipe failed errno=%d; using poll fallback",
+             errno);
+  }
   pthread_t thread;
   const int rc = pthread_create(&thread, nullptr, net_worker, nullptr);
   if (rc != 0) {
     LOG_ERROR("ps5vol-net: pthread_create failed rc=%d", rc);
+    if (wake_pipe[0] >= 0) close(wake_pipe[0]);
+    if (wake_pipe[1] >= 0) close(wake_pipe[1]);
+    g_wake_read_fd = -1;
+    g_wake_write_fd.store(-1, std::memory_order_release);
     return rc;
   }
   pthread_detach(thread);
@@ -674,7 +769,13 @@ void net_bridge_get_state(NetBridgeState *out) {
 }
 
 void net_bridge_request_reload(void) {
-  g_reload_requested.store(true);
+  g_reload_requested.store(true, std::memory_order_release);
+  const int fd = g_wake_write_fd.load(std::memory_order_acquire);
+  if (fd >= 0) {
+    const char byte = 1;
+    const ssize_t ignored = write(fd, &byte, 1);
+    (void)ignored; /* EAGAIN just means a wake is already pending */
+  }
 }
 
 void net_bridge_get_raw_input(RawInputState *out) {

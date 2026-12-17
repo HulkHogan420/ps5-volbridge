@@ -279,6 +279,7 @@ int main() {
   assert(r.body.find(std::string("\"version\":\"") + ps5vol::kVersion + "\"") !=
          std::string::npos);
   assert(r.body.find("\"wiim_scheme\":\"https\"") != std::string::npos);
+  assert(r.body.find("\"applied_wiim_scheme\":\"https\"") != std::string::npos);
   assert(r.body.find("\"watcher_online\":true") != std::string::npos);
   assert(r.body.find("\"watcher_pid\":58") != std::string::npos);
   assert(r.body.find("\"tile_error\":\"failed: \\\"bad\\\"\"") !=
@@ -410,7 +411,9 @@ int main() {
   // An oversized config is not overwritten by a save.
   const std::string saved_cfg = read_file(cfg);
   write_file(cfg, std::string(ps5vol::web::kConfigMaxBytes + 10, 'x'));
-  assert(request(port, "GET", "/api/config").status == 500);
+  r = request(port, "GET", "/api/config");
+  assert(r.status == 500);
+  assert(r.body.find("config.ini is too large") != std::string::npos);
   assert(request(port, "POST", "/api/config",
                  "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5")
              .status == 500);

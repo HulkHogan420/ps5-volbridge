@@ -204,6 +204,12 @@ bool alive_marker(const char *name, const char *expected_proc) {
 std::atomic<int> g_inject_failures{0};
 std::atomic<bool> g_inject_gave_up{false};
 
+/* RuntimeStatus snapshot cached by the main loop so settings requests only
+ * do atomic loads instead of process/marker checks. */
+std::atomic<int> g_cached_shell_pid{0};
+std::atomic<int> g_cached_watcher_pid{0};
+std::atomic<bool> g_cached_watcher_online{false};
+
 bool sprx_loaded(pid_t pid, const char *name) {
   uint32_t handle = static_cast<uint32_t>(-1);
   return kernel_dynlib_handle(pid, name, &handle) == 0 &&
@@ -326,17 +332,27 @@ void maybe_notify_ready() {
 
 namespace ps5vol {
 
+void runtime_status_refresh() {
+  const int shell_pid = (int)onion_find_pid("SceShellUI");
+  int watcher_pid = 0;
+  pid_t raw_watcher_pid = -1;
+  if (onion_ready_read_pid(kShellUiMarker, &raw_watcher_pid))
+    watcher_pid = (int)raw_watcher_pid;
+  const bool online = shell_pid > 1 && watcher_pid == shell_pid &&
+                      onion_proc_is_alive(watcher_pid);
+  g_cached_shell_pid.store(shell_pid, std::memory_order_relaxed);
+  g_cached_watcher_pid.store(watcher_pid, std::memory_order_relaxed);
+  g_cached_watcher_online.store(online, std::memory_order_relaxed);
+}
+
 RuntimeStatus runtime_status_get() {
   RuntimeStatus status{};
-  status.shell_pid = (int)onion_find_pid("SceShellUI");
-  pid_t watcher_pid = -1;
-  if (onion_ready_read_pid(kShellUiMarker, &watcher_pid))
-    status.watcher_pid = (int)watcher_pid;
-  status.watcher_online = status.shell_pid > 1 &&
-                          status.watcher_pid == status.shell_pid &&
-                          onion_proc_is_alive(status.watcher_pid);
-  status.inject_failures = g_inject_failures.load();
-  status.inject_gave_up = g_inject_gave_up.load();
+  status.shell_pid = g_cached_shell_pid.load(std::memory_order_relaxed);
+  status.watcher_pid = g_cached_watcher_pid.load(std::memory_order_relaxed);
+  status.watcher_online =
+      g_cached_watcher_online.load(std::memory_order_relaxed);
+  status.inject_failures = g_inject_failures.load(std::memory_order_relaxed);
+  status.inject_gave_up = g_inject_gave_up.load(std::memory_order_relaxed);
   return status;
 }
 
@@ -371,6 +387,7 @@ int main() {
   }
   (void)onion_ready_signal_pid(kHostMarker, getpid());
 
+  ps5vol::runtime_status_refresh();
   if (net_bridge_start() != 0)
     LOG_ERROR("ps5vol: network worker did not start");
   if (settings_server_start() != 0)
@@ -382,6 +399,7 @@ int main() {
   onion::ToolboxInject injector(kShellUiMarker);
   while (true) {
     ensure_watcher(injector);
+    ps5vol::runtime_status_refresh();
     maybe_notify_ready();
     sleep(1);
   }

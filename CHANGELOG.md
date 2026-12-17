@@ -5,6 +5,53 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v1.6.3 — Faster polling and steadier background work
+
+Reduces idle work in the settings page, host worker and controller watcher
+while fixing release-note matching and surfacing clearer config errors.
+
+### Fixed
+- The settings page no longer overlaps its config or press-to-bind polling
+  when a request is slow, and pauses background polling while the tab is
+  hidden. After a save or unlock, a forced refresh still runs once the current
+  request finishes.
+- HTTP 500 config-read errors now show the specific reason (for example
+  `config.ini is too large`) instead of only a generic status code.
+- **Test connection** now checks the worker's applied protocol, avoiding a
+  brief false result after switching between `https` and `http`.
+- Release notes for a tag no longer match a longer version sharing the same
+  prefix (for example `v1.6.1` vs `v1.6.10`). CI's changelog heading check uses
+  the same exact boundary, and the test suite uses a synthetic changelog
+  fixture instead of relying on an old release entry.
+- The network worker now reports whether `config.ini` is missing, unreadable,
+  too large or has an invalid `wiim_ip`, on startup and after a rejected
+  reload.
+
+### Performance
+- The ShellUI watcher hook publishes active controls as one lock-free packed
+  atomic snapshot and skips `clock_gettime` on input frames where no
+  time-dependent transition or repeat can occur. Gesture behavior is
+  unchanged; tests cover the lazy-timestamp fast path.
+- The network worker waits until its next sync/retry deadline instead of
+  waking every 200 ms, and a small wake pipe handles config reloads
+  immediately.
+- Settings requests reuse one config read per API call, read runtime status
+  from atomics refreshed by the host main loop instead of scanning processes
+  on every poll, and serve a cached copy of the generated HTML page.
+- Config parsing scans without per-line or per-key allocations, and device
+  discovery lowercases each responder field once instead of per check.
+
+### Developer notes
+- Added tests for lazy timestamp cases, parser edge cases, page polling
+  guards, visibility pausing, applied-scheme connection checks, error detail
+  display and exact release-note tag boundaries.
+
+### Notes
+- The host, settings page and network worker changes take effect after
+  reinstalling. Reboot (or reload SceShellUI) when convenient to pick up the
+  updated embedded watcher hook optimization; gestures and settings are
+  identical either way.
+
 ## v1.6.2 — Self-healing settings listener
 
 Keeps the settings page reachable after rest mode, network resets, or any

@@ -52,6 +52,14 @@ async function flush() {
 async function main() {
   const elements = new Map();
   const document = {
+    hidden: false,
+    listeners: {},
+    addEventListener(type, fn) {
+      (this.listeners[type] = this.listeners[type] || []).push(fn);
+    },
+    dispatch(type) {
+      for (const fn of this.listeners[type] || []) fn({});
+    },
     getElementById(id) {
       if (!elements.has(id)) elements.set(id, new FakeElement(id));
       return elements.get(id);
@@ -65,6 +73,7 @@ async function main() {
       version: '1.6.0',
       wiim_ip: '192.168.1.50',
       wiim_scheme: 'https',
+      applied_wiim_scheme: 'https',
       volume_step: 1,
       control_modifier: 'r3',
       control_axis: 'right_y',
@@ -87,6 +96,10 @@ async function main() {
       last_error_age_ms: -1,
     },
     calls: [],
+    configGetCalls: 0,
+    configError: '',
+    holdConfig: false,
+    heldConfig: [],
     intervalCallbacks: [],
     timeouts: [],
   };
@@ -104,11 +117,20 @@ async function main() {
     const headers = opts.headers || {};
     state.calls.push({ url, options: opts, headers });
     if (url === '/api/config' && (!opts.method || opts.method === 'GET')) {
+      state.configGetCalls += 1;
       if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
         return response(401, { ok: false, error: 'PIN required' });
-      return response(200, Object.assign({}, state.config, {
+      if (state.configError)
+        return response(500, { ok: false, error: state.configError });
+      const payload = Object.assign({}, state.config, {
         pin_set: !!state.pin,
-      }));
+      });
+      if (state.holdConfig) {
+        return new Promise((resolve) => {
+          state.heldConfig.push(() => resolve(response(200, payload)));
+        });
+      }
+      return response(200, payload);
     }
     if (url === '/api/config' && opts.method === 'POST') {
       if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
@@ -166,6 +188,33 @@ async function main() {
   assert(el('runtime_status').textContent.includes('Tile: installed'));
   assert(el('activity_status').textContent.includes('volume up'));
   assert.strictEqual(el('wiim_scheme').value, 'https');
+
+  // Hidden pages pause polling; becoming visible refreshes once.
+  const hiddenGets = state.configGetCalls;
+  document.hidden = true;
+  state.intervalCallbacks[0]();
+  await flush();
+  assert.strictEqual(state.configGetCalls, hiddenGets);
+  document.hidden = false;
+  document.dispatch('visibilitychange');
+  await flush();
+  assert.strictEqual(state.configGetCalls, hiddenGets + 1);
+
+  // Overlapping polls are suppressed while a config request is in flight.
+  state.holdConfig = true;
+  const heldGets = state.configGetCalls;
+  state.intervalCallbacks[0]();
+  state.intervalCallbacks[0]();
+  await flush();
+  assert.strictEqual(state.configGetCalls, heldGets + 1);
+  assert.strictEqual(state.heldConfig.length, 1);
+  state.holdConfig = false;
+  state.heldConfig.shift()();
+  await flush();
+  assert.strictEqual(state.heldConfig.length, 0);
+  state.intervalCallbacks[0]();
+  await flush();
+  assert.strictEqual(state.configGetCalls, heldGets + 2);
 
   // Save with scheme + controls.
   el('wiim_ip').value = '192.168.1.55';
@@ -229,6 +278,35 @@ async function main() {
   await flush();
   el('modifier_btn').dispatch('click');
   assert(el('learn_msg').textContent.includes('Watcher is not online yet'));
+
+  // Test connection waits for the worker's applied scheme, not just the
+  // saved config value.
+  state.config.watcher_online = true;
+  state.config.wiim_ip = '192.168.1.55';
+  state.config.wiim_scheme = 'http';
+  state.config.applied_wiim_scheme = 'https';
+  el('wiim_ip').value = '192.168.1.55';
+  el('wiim_scheme').value = 'http';
+  el('volume_step').value = '1';
+  el('control_modifier').value = 'r3';
+  el('control_axis').value = 'right_y';
+  el('test_btn').dispatch('click');
+  await flush();
+  assert(state.timeouts.length > 0);
+  state.timeouts.pop()();
+  await flush();
+  assert(!el('msg').textContent.includes('Connected to'));
+  state.config.applied_wiim_scheme = 'http';
+  state.timeouts.pop()();
+  await flush();
+  assert(el('msg').textContent.includes('Connected to 192.168.1.55'));
+
+  // HTTP 500 JSON error details are surfaced on the status card.
+  state.configError = 'config.ini is too large';
+  state.intervalCallbacks[0]();
+  await flush();
+  assert(el('status').textContent.includes(
+    'Settings service unavailable: config.ini is too large'));
 
   console.log('settings page behavior tests passed');
 }

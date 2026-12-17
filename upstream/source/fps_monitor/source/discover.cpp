@@ -250,8 +250,13 @@ std::string discover_wiim_json_uncached(int timeout_ms) {
     const std::string manufacturer = xml_tag(body, "manufacturer");
     std::string uuid = xml_tag(body, "UDN");
     if (uuid.rfind("uuid:", 0) == 0) uuid.erase(0, 5);
-    if (!contains_ci(manufacturer, "linkplay") && !contains_ci(model, "wiim") &&
-        !contains_ci(name, "wiim"))
+    const std::string lower_name = ps5vol::discover::lower(name);
+    const std::string lower_model = ps5vol::discover::lower(model);
+    const std::string lower_manufacturer =
+        ps5vol::discover::lower(manufacturer);
+    if (lower_manufacturer.find("linkplay") == std::string::npos &&
+        lower_model.find("wiim") == std::string::npos &&
+        lower_name.find("wiim") == std::string::npos)
       continue;
     seen_ips.push_back(ip);
     if (!first) json += ",";
