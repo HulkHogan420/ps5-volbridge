@@ -225,7 +225,7 @@
     if (statusEl.className !== clsName) statusEl.className = clsName;
     if (!configured) {
       resetStatusCache();
-      setHtml(statusEl, '<strong>Not configured.</strong><br><span>Enter the WiiM IP address below and save.</span>');
+      setHtml(statusEl, '<strong>Not configured.</strong><br><span>Enter the device IP address below and save.</span>');
       return;
     }
     if (applying) {
@@ -235,7 +235,7 @@
     }
     if (!ok) {
       resetStatusCache();
-      setHtml(statusEl, '<strong>Not reachable yet</strong><br><span>Trying ' + appliedIp + '. Check the IP, network and that the WiiM is powered on.</span>');
+      setHtml(statusEl, '<strong>Not reachable yet</strong><br><span>Trying ' + appliedIp + '. Check the IP, network and that the device is powered on.</span>');
       return;
     }
     var age = (typeof j.age_ms === 'number' && j.age_ms >= 0) ? Math.round(j.age_ms / 1000) : '?';

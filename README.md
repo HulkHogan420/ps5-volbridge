@@ -1,14 +1,75 @@
-# PS5 Volume Bridge
+<div align="center">
+  <img src="docs/assets/social-preview.png" alt="PS5 Volume Bridge — control your amplifier from a DualSense on a jailbroken PS5" width="860">
+  <h1>PS5 Volume Bridge</h1>
+  <p><strong>Control your TV volume from a DualSense on a jailbroken PS5.</strong><br>
+  WiiM / Linkplay · Yamaha MusicCast · Sonos · Custom HTTP profiles<br>
+  No phone, no PC, no Home Assistant needed while you play.</p>
+  <p>
+    <a href="https://github.com/HulkHogan420/ps5-volbridge/releases/latest"><img src="https://img.shields.io/github/v/release/HulkHogan420/ps5-volbridge?style=for-the-badge&logo=github&color=4f9cf9" alt="Latest release"></a>
+    <a href="https://github.com/HulkHogan420/ps5-volbridge/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/HulkHogan420/ps5-volbridge/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white" alt="Build status"></a>
+    <img src="https://img.shields.io/badge/PS5-13.60%20tested-003791?style=for-the-badge&logo=playstation&logoColor=white" alt="PS5 13.60 tested">
+    <img src="https://img.shields.io/badge/license-GPL--3.0-2ecc71?style=for-the-badge" alt="License GPL-3.0">
+  </p>
+</div>
 
-[![Build](https://github.com/HulkHogan420/ps5-volbridge/actions/workflows/build.yml/badge.svg)](https://github.com/HulkHogan420/ps5-volbridge/actions/workflows/build.yml)
+`volbridge.elf` runs in the background on a jailbroken PS5, watches controller gestures in the system UI, and sends volume/mute commands over your local network to the selected output backend: **WiiM/Linkplay**, **Yamaha MusicCast**, **Sonos**, or a user-defined **custom HTTP profile**. In an eARC/CEC setup the amplifier attenuates the audio and the TV's native volume overlay follows it. A built-in settings page and a **PS5 Volume Bridge** tile in the Media tab let you manage everything from a phone, PC, or the console itself.
 
-Control your TV volume from a DualSense on a jailbroken PS5, with no phone, PC, or Home Assistant needed while you play.
-
-`volbridge.elf` runs in the background on the PS5, watches a controller gesture in the system UI, and sends volume/mute commands over your local network to the selected output backend: **WiiM/Linkplay**, **Yamaha MusicCast**, **Sonos**, or a user-defined **custom HTTP profile**. In an eARC/CEC setup the amplifier is the device that actually attenuates the audio, and the TV's native volume overlay follows its reported state. A small settings page on the PS5 lets you pick the output, manage custom HTTP profiles, change the IP, volume step and **controller controls** from a phone or PC without editing files or rebooting. A **PS5 Volume Bridge** shortcut is also added to the PS5 Media tab so you can open the settings page from the console itself.
-
-Tested on a PS5 on system software **13.60** with a **WiiM Amp Pro** on firmware `Linkplay.5.2.834734`, connected to a Hisense TV over eARC/CEC; custom HTTP profiles and enriched discovery were also verified on the console. MusicCast and Sonos are covered by host mock-server tests but have not yet been verified on real hardware. See [`COMPATIBILITY.md`](COMPATIBILITY.md) for what is tested and what is untested.
-
+> Tested on PS5 system software **13.60** with a **WiiM Amp Pro** on firmware `Linkplay.5.2.834734`; custom HTTP profiles and enriched discovery were also verified on the console. MusicCast and Sonos are covered by host mock-server tests and are waiting for hardware reports — see [`COMPATIBILITY.md`](COMPATIBILITY.md).
+>
 > This is homebrew for a jailbroken console. It is not affiliated with Sony Interactive Entertainment or WiiM / Linkplay. Use at your own risk.
+
+## Why it's nice
+
+| | |
+| --- | --- |
+| 🎮 **Controller-first** | Hold `R3` + stick to change volume, double-tap `R3` to mute. Rebind any button or chord, choose right stick, left stick or D-pad, and keep playing. |
+| 🔊 **Multi-output** | One payload for **WiiM / Linkplay**, **Yamaha MusicCast**, **Sonos**, and anything that speaks simple HTTP(S). |
+| 🧩 **Custom HTTP profiles** | Drop a JSON profile in `/data/ps5vol/outputs/` or build one in the settings UI: JSON-path or regex status parsers, multi-step commands, static headers, scaling. |
+| 🔎 **Smart discovery** | SSDP/UPnP finds matching WiiM/Linkplay, MusicCast, Sonos and custom-profile devices, then fills the IP and selects the output in one click. |
+| 📱 **No extra app** | Settings page served from the PS5 itself on port 8085, optionally PIN-protected, with no cloud or external assets. |
+| 🧱 **Built for PS5** | Embedded ShellUI watcher, automatic Media-tab tile (`VOLB00001`), one-command installer, and live config reload instead of rebooting. |
+
+## Screenshots
+
+> Screenshots show the real embedded settings page with demo data.
+
+<p align="center">
+  <img src="docs/assets/settings-page.png" alt="Settings page showing output selection and discovered devices" width="390">
+  <img src="docs/assets/profile-discovery.png" alt="Custom HTTP profile discovery matching editor" width="390">
+</p>
+
+<p align="center">
+  <img src="docs/assets/discovery-demo.gif" alt="Animated demo: discover devices, then select a Sonos output" width="420">
+  <br>
+  <em>Discover matching devices and switch outputs in one click.</em>
+</p>
+
+<p align="center">
+  <img src="docs/assets/outputs-manager.png" alt="Outputs manager and custom HTTP profile editor" width="390">
+</p>
+
+## Outputs at a glance
+
+| Output ID | What it talks to | Notes |
+| --- | --- | --- |
+| `wiim` (default) | WiiM / Linkplay `httpapi.asp` over HTTPS or HTTP | Existing config and behavior unchanged; `wiim_scheme` applies here. |
+| `musiccast` | Yamaha MusicCast YXC local API | HTTP/JSON; maps the device volume range to 0–100. Host-tested. |
+| `sonos` | Sonos local UPnP RenderingControl SOAP | TCP port 1400; controls the player at the configured IP. Host-tested. |
+| `custom:<id>` | Any simple HTTP(S) status/control API | Declarative JSON profile in `/data/ps5vol/outputs/<id>.json`; see [`profiles/README.md`](profiles/README.md). |
+
+Set the active output with `output=...` in `config.ini` or on the settings page.
+
+## Quick start
+
+1. Download [`volbridge.elf` and `SHA256SUMS`](https://github.com/HulkHogan420/ps5-volbridge/releases/latest) from the latest release.
+2. Install through ps5upload's Payload Manager:
+   ```bash
+   ./install.sh --host <PS5_IP>
+   ```
+3. Reboot the PS5 and wait about two minutes for the ready notification.
+4. Open the **PS5 Volume Bridge** tile in the Media tab (or `http://<PS5-IP>:8085/`), pick the output and set the device IP — or click **Discover devices on LAN**.
+
+Full install, manual install, uninstall and `--purge` instructions are in [Installation](#installation).
 
 ## Controls
 
@@ -79,6 +140,24 @@ The page is served from the PS5 itself, has no external resources, and works off
 - **Host check and CSRF check.** Requests must use an allowed `Host` header: an IPv4 literal (for example `http://<PS5-IP>:8085/`) or `localhost`. Arbitrary DNS hostnames are refused with HTTP 403, which blocks browser DNS-rebinding attempts; use the PS5's IP address or the Media-tab tile, not a custom hostname. A `POST` whose `Origin` or `Referer` header is present must also match `http://<Host>`, and `Sec-Fetch-Site: cross-site` is refused. Clients that send no `Origin`/`Referer` (for example `curl`) remain allowed. Responses include `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and a restrictive Content-Security-Policy. Each request has a 5-second total deadline (returns HTTP 408) so slow/incomplete connections cannot hold the four client slots. Keep the PS5 on a trusted network and do not expose port 8085 to the internet.
 
 ## How it works
+
+```mermaid
+flowchart LR
+  DS["🎮 DualSense"] --> W["SceShellUI watcher<br/>vol_shellui.elf"]
+  W -->|"UDP loopback<br/>events + raw capture"| H["Host<br/>volbridge.elf"]
+  H --> O{"Output registry"}
+  O --> WIIM["WiiM / Linkplay"]
+  O --> MC["Yamaha MusicCast"]
+  O --> SO["Sonos"]
+  O --> CP["Custom HTTP profile<br/>/data/ps5vol/outputs/*.json"]
+  WIIM --> AMP["Amplifier / speakers"]
+  MC --> AMP
+  SO --> AMP
+  CP --> AMP
+  AMP -->|"eARC / CEC"| TV["📺 TV volume overlay"]
+  H <--> WEB["Settings page<br/>http://PS5-IP:8085/"]
+  H --> TILE["Media tab tile<br/>VOLB00001"]
+```
 
 ```text
 DualSense
@@ -292,6 +371,7 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 - `watcher/` — ShellUI hook (`main.cpp`), `controls.*` config polling cache, `pending_send.hpp` bounded pending UDP queues, `vol_watcher.hpp` pure R3/stick gesture logic.
 - `web/` — `index.html`, `app.css`, `app.js` source assets; `tools/embed_assets.py` generates the embedded C++ page header at build/test time.
 - `assets/volbridge_icon0.png` — tile icon (`tools/make_icon.js` regenerates it).
+- `docs/assets/` — README screenshots, animated discovery demo, and social preview image (demo data; no real device addresses).
 - `install.sh` — one-command installer/uninstaller using the ps5upload engine and Payload Manager.
 - `test.sh` — local host test runner (unit/socket/HTTP integration tests, web asset checks, mock installer test).
 - `tests/unit/` — pure header/module tests including gesture logic, button table, settings/config/PIN/discovery helpers, tile planning, JSON escaping and pending-send queues.
