@@ -352,16 +352,19 @@ void runtime_status_refresh() {
                          std::memory_order_release);
 }
 
-void runtime_status_start() {
+bool runtime_status_start() {
   runtime_status_refresh();
   pthread_t thread;
   const int rc =
       pthread_create(&thread, nullptr, runtime_status_thread, nullptr);
   if (rc == 0) {
     pthread_detach(thread);
-  } else {
-    LOG_WARN("ps5vol: runtime status thread failed rc=%d", rc);
+    return true;
   }
+  LOG_WARN("ps5vol: runtime status thread failed rc=%d; refreshing in main "
+           "loop",
+           rc);
+  return false;
 }
 
 RuntimeStatus runtime_status_get() {
@@ -407,7 +410,7 @@ int main() {
   }
   (void)onion_ready_signal_pid(kHostMarker, getpid());
 
-  ps5vol::runtime_status_start();
+  const bool status_thread = ps5vol::runtime_status_start();
   if (net_bridge_start() != 0)
     LOG_ERROR("ps5vol: network worker did not start");
   if (settings_server_start() != 0)
@@ -418,6 +421,7 @@ int main() {
 
   onion::ToolboxInject injector(kShellUiMarker);
   while (true) {
+    if (!status_thread) ps5vol::runtime_status_refresh();
     ensure_watcher(injector);
     maybe_notify_ready();
     sleep(1);

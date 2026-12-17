@@ -80,6 +80,12 @@ int main() {
   assert(!parse_content_length("-1", &len));
   assert(!parse_content_length("999999999999999999999999999", &len));
 
+  assert(constant_time_equal("secret1", "secret1"));
+  assert(!constant_time_equal("secret1", "secret2"));
+  assert(!constant_time_equal("secret1", "secret10"));
+  assert(!constant_time_equal("", "x"));
+  assert(constant_time_equal("", ""));
+
   assert(host_allowed("192.168.1.50:8085"));
   assert(host_allowed("127.0.0.1:8085"));
   assert(host_allowed("localhost"));

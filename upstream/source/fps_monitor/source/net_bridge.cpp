@@ -448,7 +448,7 @@ bool do_get(const char *command, char *body, size_t body_size, long *out_ms) {
     sceHttpDeleteRequest(req);
     return false;
   }
-  for (;;) {
+  while (used < body_size - 1) {
     rc = sceHttpReadData(req, body + used, body_size - used - 1);
     if (rc < 0) {
       log_throttled(now, "read %s rc=%d (0x%x)", command, rc, (unsigned)rc);
@@ -456,7 +456,7 @@ bool do_get(const char *command, char *body, size_t body_size, long *out_ms) {
       sceHttpDeleteRequest(req);
       return false;
     }
-    if (rc == 0 || used >= body_size - 1) break;
+    if (rc == 0) break;
     used += (size_t)rc;
   }
   body[used] = 0;
@@ -640,12 +640,15 @@ void *net_worker(void *) {
   LOG_INFO("ps5vol-net: listening on UDP %u", kEventPort);
 
   int raw = open_udp_on(kRawPort);
-  if (raw < 0)
+  int64_t next_raw_retry_ms = 0;
+  if (raw < 0) {
     LOG_WARN("ps5vol-net: cannot bind raw-input UDP %u errno=%d; "
-             "press-to-bind capture is unavailable",
+             "press-to-bind capture is unavailable; retrying",
              kRawPort, errno);
-  else
+    next_raw_retry_ms = monotonic_ms() + 2000;
+  } else {
     LOG_INFO("ps5vol-net: listening for raw buttons on UDP %u", kRawPort);
+  }
 
   (void)http_open(); /* failures are retried by the loop below */
 
@@ -682,6 +685,20 @@ void *net_worker(void *) {
       else
         log_throttled(monotonic_ms(), "cannot reopen event UDP %u errno=%d",
                       kEventPort, errno);
+    }
+    if (raw < 0) {
+      const int64_t now = monotonic_ms();
+      if (now >= next_raw_retry_ms) {
+        raw = open_udp_on(kRawPort);
+        if (raw >= 0)
+          LOG_INFO("ps5vol-net: listening for raw buttons on UDP %u again",
+                   kRawPort);
+        else {
+          log_throttled(now, "raw-input UDP unavailable errno=%d; retrying",
+                        errno);
+          next_raw_retry_ms = now + 2000;
+        }
+      }
     }
 
     const int64_t deadline_now = monotonic_ms();
@@ -755,15 +772,17 @@ void *net_worker(void *) {
         log_throttled(monotonic_ms(),
                       "raw-input UDP error revents=0x%x; reopening socket",
                       (unsigned)rev);
+        const int64_t retry_now = monotonic_ms();
         close(raw);
         raw = open_udp_on(kRawPort);
-        if (raw < 0)
-          LOG_WARN("ps5vol-net: raw-input UDP unavailable errno=%d; "
-                   "press-to-bind capture is unavailable",
-                   errno);
-        else
+        if (raw < 0) {
+          log_throttled(retry_now,
+                        "raw-input UDP unavailable errno=%d; retrying", errno);
+          next_raw_retry_ms = retry_now + 2000;
+        } else {
           LOG_INFO("ps5vol-net: listening for raw buttons on UDP %u again",
                    kRawPort);
+        }
       } else if (rev & POLLIN) {
         unsigned char packet[16];
         const ssize_t n = recv(raw, packet, sizeof(packet), 0);
@@ -861,11 +880,11 @@ void net_bridge_request_reload(void) {
   }
 }
 
-void net_bridge_arm_raw_capture(void) {
+void net_bridge_arm_raw_capture(bool start) {
   const int64_t now = monotonic_ms();
   bool send_arm = false;
   pthread_mutex_lock(&g_raw_mu);
-  if (g_raw_last_learn_ms == 0 ||
+  if (start || g_raw_last_learn_ms == 0 ||
       now - g_raw_last_learn_ms > kRawCaptureIdleMs) {
     /* Start each capture session from a clean host-side snapshot. */
     g_raw_current = 0;
@@ -873,14 +892,16 @@ void net_bridge_arm_raw_capture(void) {
     g_raw_last_chord = 0;
     g_raw_active = false;
   }
-  if (g_raw_last_arm_ms == 0 || now - g_raw_last_arm_ms >= kRawArmRefreshMs) {
+  if (start || g_raw_last_arm_ms == 0 ||
+      now - g_raw_last_arm_ms >= kRawArmRefreshMs) {
     g_raw_last_arm_ms = now;
     send_arm = true;
   }
   g_raw_last_learn_ms = now;
   pthread_mutex_unlock(&g_raw_mu);
   if (send_arm) {
-    const char token = 1;
+    /* 'S' forces a fresh watcher snapshot; 'A' only extends the window. */
+    const char token = start ? 'S' : 'A';
     (void)send_loopback_packet(kRawControlPort, &token, 1);
   }
 }

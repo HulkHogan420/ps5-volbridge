@@ -31,6 +31,8 @@ bool g_tile_busy = false;
 std::string g_tile_error = "failed: \"bad\"";
 int g_reload_count = 0;
 char g_last_event_sent = 0;
+bool g_raw_capture_started = false;
+int g_raw_capture_calls = 0;
 NetBridgeState g_state{};
 
 void write_file(const std::string &path, const std::string &text) {
@@ -216,7 +218,10 @@ void net_bridge_get_raw_input(RawInputState *out) {
   out->completed_age_ms = 50;
 }
 
-void net_bridge_arm_raw_capture(void) {}
+void net_bridge_arm_raw_capture(bool start) {
+  ++g_raw_capture_calls;
+  if (start) g_raw_capture_started = true;
+}
 
 bool net_bridge_send_event(char event) {
   g_last_event_sent = event;
@@ -441,6 +446,7 @@ int main() {
               "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5");
   assert(r.status == 500);
   assert(r.body.find("config.ini is too large") != std::string::npos);
+  assert(request(port, "GET", "/api/logs").status == 200);
   assert(read_file(cfg).size() == ps5vol::web::kConfigMaxBytes + 10);
   write_file(cfg, saved_cfg);
 
@@ -491,6 +497,9 @@ int main() {
   r = request(port, "GET", "/api/learn");
   assert(r.status == 200 &&
          r.body.find("\"completed_seq\":7") != std::string::npos);
+  g_raw_capture_started = false;
+  r = request(port, "GET", "/api/learn?start=1");
+  assert(r.status == 200 && g_raw_capture_started);
   r = request(port, "GET", "/api/discover");
   assert(r.status == 200 &&
          r.body.find("\"ip\":\"192.168.1.50\"") != std::string::npos);

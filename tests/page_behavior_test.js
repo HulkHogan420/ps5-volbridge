@@ -20,8 +20,8 @@ class FakeElement {
   constructor(id) {
     this.id = id;
     this.value = '';
-    this.textContent = '';
-    this.innerHTML = '';
+    this._textContent = '';
+    this._innerHTML = '';
     this.hidden = false;
     this.className = '';
     this.disabled = false;
@@ -32,6 +32,16 @@ class FakeElement {
       add: () => {},
       remove: () => {},
     };
+  }
+  get textContent() { return this._textContent; }
+  set textContent(value) {
+    this._textContent = String(value == null ? '' : value);
+    this._innerHTML = '';
+  }
+  get innerHTML() { return this._innerHTML; }
+  set innerHTML(value) {
+    this._innerHTML = String(value == null ? '' : value);
+    this._textContent = '';
   }
   addEventListener(type, fn) {
     (this.listeners[type] = this.listeners[type] || []).push(fn);
@@ -104,6 +114,7 @@ async function main() {
     heldConfig: [],
     holdLearn: false,
     heldLearn: [],
+    learnStarts: 0,
     learnPayload: { current_mask: 0, chord_mask: 0, completed_seq: 0 },
     intervalCallbacks: [],
     timeouts: [],
@@ -159,7 +170,8 @@ async function main() {
     }
     if (url === '/api/discover') return response(200, []);
     if (url === '/api/logs') return response(200, { host: '', watcher: '', crash: '' });
-    if (url === '/api/learn') {
+    if (url === '/api/learn' || url === '/api/learn?start=1') {
+      if (url === '/api/learn?start=1') state.learnStarts += 1;
       const payload = Object.assign({}, state.learnPayload);
       if (state.holdLearn) {
         return new Promise((resolve) => {
@@ -349,11 +361,26 @@ async function main() {
   await flush();
   assert(el('msg').textContent.includes('Connected to 192.168.1.55'));
 
+  // Locking and unlocking must restore Connected even when IP/volume/mute
+  // look unchanged to the age-only status card update.
+  state.pin = 'newpin';
+  state.intervalCallbacks[0]();
+  await flush();
+  assert.strictEqual(el('form').hidden, true);
+  assert(el('status').innerHTML.includes('Settings locked.'));
+  el('pin_input').value = 'newpin';
+  el('pin_btn').dispatch('click');
+  await flush();
+  assert.strictEqual(el('form').hidden, false);
+  assert(el('status').innerHTML.includes('Connected'));
+
   // Cancelling and restarting capture must ignore an old in-flight poll.
   const learnCbsBefore = state.intervalCallbacks.length;
+  const learnStartsBefore = state.learnStarts;
   el('modifier_btn').dispatch('click');
   await flush();
   assert.strictEqual(state.intervalCallbacks.length, learnCbsBefore + 1);
+  assert.strictEqual(state.learnStarts, learnStartsBefore + 1);
   const oldLearnCb =
     state.intervalCallbacks[state.intervalCallbacks.length - 1];
   state.holdLearn = true;
@@ -365,6 +392,7 @@ async function main() {
   el('modifier_btn').dispatch('click'); // start new capture
   await flush();
   assert.strictEqual(state.intervalCallbacks.length, learnCbsBefore + 2);
+  assert.strictEqual(state.learnStarts, learnStartsBefore + 2);
   const modBefore = el('control_modifier').value;
   state.heldLearn.shift()(
     { current_mask: 0, chord_mask: 1 << 10, completed_seq: 99 });
@@ -373,12 +401,17 @@ async function main() {
   assert.strictEqual(el('control_modifier').value, modBefore);
   el('modifier_btn').dispatch('click'); // cancel new capture
 
-  // HTTP 500 JSON error details are surfaced on the status card.
+  // HTTP 500 JSON error details are surfaced on the status card and a later
+  // successful poll restores the connected status.
   state.configError = 'config.ini is too large';
   state.intervalCallbacks[0]();
   await flush();
   assert(el('status').textContent.includes(
     'Settings service unavailable: config.ini is too large'));
+  state.configError = '';
+  state.intervalCallbacks[0]();
+  await flush();
+  assert(el('status').innerHTML.includes('Connected'));
 
   console.log('settings page behavior tests passed');
 }

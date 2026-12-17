@@ -92,12 +92,14 @@ struct ConfigCache {
   time_t mtime = 0;
   time_t ctime = 0;
   int64_t read_ms = 0;
+  int64_t stat_ms = 0;
   ps5vol::web::ConfigReadStatus status = ps5vol::web::ConfigReadStatus::Missing;
   ps5vol::web::ConfigValues values;
 };
 ConfigCache g_config_cache;
 pthread_mutex_t g_config_cache_mu = PTHREAD_MUTEX_INITIALIZER;
 constexpr int64_t kConfigCacheMaxAgeMs = 2500;
+constexpr int64_t kConfigStatRecheckMs = 500;
 
 struct ConfigGuard {
   ConfigGuard() { pthread_mutex_lock(&g_config_mu); }
@@ -288,6 +290,9 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   var learnSession = 0;
   var lastStatusKey = '';
   var lastStatusAge = '';
+  var statusAgeEl = null;
+  var configBusy = false;
+  var discovering = false;
   var LEARN_HINT = 'Click the button, then press any controller button or chord (up to 4) and release to bind it.';
 
   function apiFetch(url, opts) {
@@ -356,6 +361,12 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     if (el && el.innerHTML !== html) el.innerHTML = html;
   }
 
+  function resetStatusCache() {
+    lastStatusKey = '';
+    lastStatusAge = '';
+    statusAgeEl = null;
+  }
+
   function showMsg(text, cls) {
     setText(msgEl, text || '');
     var clsName = 'msg' + (cls ? ' ' + cls : '');
@@ -363,6 +374,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   }
 
   function setConfigBusy(busy) {
+    configBusy = busy;
     ipEl.disabled = busy;
     schemeEl.disabled = busy;
     stepEl.disabled = busy;
@@ -370,7 +382,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     modBtn.disabled = busy;
     newPinEl.disabled = busy;
     clearPinEl.disabled = busy;
-    discoverBtn.disabled = busy;
+    discoverBtn.disabled = busy || discovering;
     saveBtn.disabled = busy;
     testBtn.disabled = busy;
   }
@@ -390,17 +402,17 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     var clsName = 'card status ' + (ok ? 'ok' : (configured ? 'warn' : 'off'));
     if (statusEl.className !== clsName) statusEl.className = clsName;
     if (!configured) {
-      lastStatusKey = '';
+      resetStatusCache();
       setHtml(statusEl, '<strong>Not configured.</strong><br><span>Enter the WiiM IP address below and save.</span>');
       return;
     }
     if (applying) {
-      lastStatusKey = '';
+      resetStatusCache();
       setHtml(statusEl, '<strong>Applying new settings...</strong><br><span>Waiting for ' + savedIp + ' to connect.</span>');
       return;
     }
     if (!ok) {
-      lastStatusKey = '';
+      resetStatusCache();
       setHtml(statusEl, '<strong>Not reachable yet</strong><br><span>Trying ' + appliedIp + '. Check the IP, network and that the WiiM is powered on.</span>');
       return;
     }
@@ -412,10 +424,10 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       lastStatusAge = String(age);
       setHtml(statusEl, '<strong>Connected</strong> to ' + savedIp +
         '<br><span>Volume ' + j.volume + ' / 100 &middot; ' + mute + ' &middot; synced <span id="sync_age">' + age + 's</span> ago</span>');
+      statusAgeEl = document.getElementById('sync_age');
     } else if (String(age) !== lastStatusAge) {
       lastStatusAge = String(age);
-      var ageEl = document.getElementById('sync_age');
-      if (ageEl) setText(ageEl, age + 's');
+      if (statusAgeEl) setText(statusAgeEl, age + 's');
     }
   }
 
@@ -427,6 +439,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       if (!pinCardShown) {
         pinCardShown = true;
         statusEl.className = 'card status off';
+        resetStatusCache();
         setHtml(statusEl, '<strong>Settings locked.</strong><br><span>Enter the settings PIN to continue.</span>');
         pinInput.focus();
       }
@@ -537,6 +550,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     }).catch(function (e) {
       if (epoch !== stateEpoch) return;
       statusEl.className = 'card status off';
+      resetStatusCache();
       setText(statusEl, 'Settings service unavailable: ' + e.message);
     }).finally(function () {
       loadInFlight = false;
@@ -573,7 +587,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     modBtn.classList.add('listening');
     modBtn.textContent = 'Press a button or chord...';
     learnMsg.textContent = 'Listening... press a button or chord (up to 4), then release to confirm. Click again to cancel.';
-    apiFetch('/api/learn', { cache: 'no-store' }).then(function (r) {
+    apiFetch('/api/learn?start=1', { cache: 'no-store' }).then(function (r) {
       if (!r.ok) throw new Error('HTTP ' + r.status);
       return r.json();
     }).then(function (base) {
@@ -715,6 +729,8 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   }
 
   function discoverWiiM() {
+    if (discovering || configBusy) return;
+    discovering = true;
     discoverBtn.disabled = true;
     discoverBtn.textContent = 'Searching...';
     discoverMsg.textContent = 'Searching the LAN for WiiM/Linkplay devices...';
@@ -733,7 +749,8 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     }).catch(function (e) {
       discoverMsg.textContent = 'Discovery failed: ' + e.message;
     }).finally(function () {
-      discoverBtn.disabled = false;
+      discovering = false;
+      discoverBtn.disabled = configBusy;
       discoverBtn.textContent = 'Discover WiiM on LAN';
     });
   }
@@ -990,6 +1007,7 @@ using ps5vol::canonical_modifier;
 using ps5vol::modifier_conflicts_with_axis;
 using ps5vol::web::ConfigReadStatus;
 using ps5vol::web::ConfigValues;
+using ps5vol::web::constant_time_equal;
 using ps5vol::web::form_get;
 using ps5vol::web::header_count;
 using ps5vol::web::header_value;
@@ -1014,16 +1032,29 @@ void invalidate_config_cache() {
 /* Loads config.ini once. Missing yields defaults; Error/TooLarge are reported
  * so callers can refuse to overwrite an unreadable or oversized file. The
  * parsed result is cached briefly and invalidated by stat changes / saves so
- * 100 ms /api/learn polling does not reopen and parse the file every time. */
-ConfigReadStatus load_config_values(ConfigValues &out) {
+ * 100 ms /api/learn polling does not reopen and parse the file every time.
+ * allow_cached_stat lets /api/learn skip repeated stat() calls within a short
+ * window; config saves still invalidate immediately. */
+ConfigReadStatus load_config_values(ConfigValues &out,
+                                    bool allow_cached_stat = false) {
   out = ConfigValues{};
   const std::string path = config_path();
-  struct stat st {};
-  const bool have_stat = stat(path.c_str(), &st) == 0;
   const int64_t now = monotonic_ms();
 
   pthread_mutex_lock(&g_config_cache_mu);
-  const bool same_file = g_config_cache.valid && g_config_cache.path == path &&
+  const bool path_matches = g_config_cache.valid && g_config_cache.path == path;
+  if (allow_cached_stat && path_matches &&
+      now - g_config_cache.stat_ms < kConfigStatRecheckMs &&
+      now - g_config_cache.read_ms < kConfigCacheMaxAgeMs) {
+    const ConfigReadStatus status = g_config_cache.status;
+    out = g_config_cache.values;
+    pthread_mutex_unlock(&g_config_cache_mu);
+    return status;
+  }
+
+  struct stat st {};
+  const bool have_stat = stat(path.c_str(), &st) == 0;
+  const bool same_file = path_matches &&
                          g_config_cache.have_stat == have_stat &&
                          (!have_stat || (g_config_cache.dev == st.st_dev &&
                                          g_config_cache.ino == st.st_ino &&
@@ -1031,6 +1062,7 @@ ConfigReadStatus load_config_values(ConfigValues &out) {
                                          g_config_cache.mtime == st.st_mtime &&
                                          g_config_cache.ctime == st.st_ctime));
   if (same_file && now - g_config_cache.read_ms < kConfigCacheMaxAgeMs) {
+    g_config_cache.stat_ms = now;
     const ConfigReadStatus status = g_config_cache.status;
     out = g_config_cache.values;
     pthread_mutex_unlock(&g_config_cache_mu);
@@ -1052,6 +1084,7 @@ ConfigReadStatus load_config_values(ConfigValues &out) {
     g_config_cache.ctime = st.st_ctime;
   }
   g_config_cache.read_ms = now;
+  g_config_cache.stat_ms = now;
   g_config_cache.status = status;
   g_config_cache.values = values;
   out = values;
@@ -1174,8 +1207,8 @@ void respond_config(int fd, const ConfigValues &cfg) {
   respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
 }
 
-void respond_learn(int fd) {
-  net_bridge_arm_raw_capture();
+void respond_learn(int fd, bool start) {
+  net_bridge_arm_raw_capture(start);
   RawInputState s{};
   net_bridge_get_raw_input(&s);
   char json[256];
@@ -1590,7 +1623,11 @@ void handle_connection(int fd) {
   buf[header_end] = 0; /* null-terminate headers for line parsing */
 
   char *query = strchr(target, '?');
-  if (query) *query = 0;
+  bool learn_start = false;
+  if (query) {
+    learn_start = strcmp(query + 1, "start=1") == 0;
+    *query = 0;
+  }
 
   std::string host_header;
   if (!header_value(buf, header_end, "Host", host_header) ||
@@ -1609,9 +1646,17 @@ void handle_connection(int fd) {
    * request and reuse it for /api/config. */
   ConfigValues api_cfg;
   if (strncmp(target, "/api/", 5) == 0) {
-    const ConfigReadStatus status = load_config_values(api_cfg);
+    const bool learn_request = strcmp(target, "/api/learn") == 0;
+    const ConfigReadStatus status = load_config_values(api_cfg, learn_request);
     if (status == ConfigReadStatus::Error ||
         status == ConfigReadStatus::TooLarge) {
+      /* If config.ini cannot be read we cannot check a PIN; allow the logs
+       * endpoint so the page can still show diagnostics while it is repaired.
+       */
+      if (strcmp(method, "GET") == 0 && strcmp(target, "/api/logs") == 0) {
+        respond_logs(fd);
+        return;
+      }
       respond_error(fd, 500,
                     status == ConfigReadStatus::TooLarge
                         ? "config.ini is too large"
@@ -1631,7 +1676,8 @@ void handle_connection(int fd) {
       std::string supplied_pin;
       const bool supplied =
           header_value(buf, header_end, "X-PS5Vol-Pin", supplied_pin);
-      if (!supplied || supplied_pin != api_cfg.settings_pin) {
+      if (!supplied ||
+          !constant_time_equal(supplied_pin, api_cfg.settings_pin)) {
         if (supplied && !supplied_pin.empty()) pin_record_failure(peer_ip, now);
         respond_error(fd, 401, "PIN required");
         return;
@@ -1647,7 +1693,7 @@ void handle_connection(int fd) {
     } else if (strcmp(target, "/api/config") == 0) {
       respond_config(fd, api_cfg);
     } else if (strcmp(target, "/api/learn") == 0) {
-      respond_learn(fd);
+      respond_learn(fd, learn_start);
     } else if (strcmp(target, "/api/logs") == 0) {
       respond_logs(fd);
     } else if (strcmp(target, "/api/discover") == 0) {

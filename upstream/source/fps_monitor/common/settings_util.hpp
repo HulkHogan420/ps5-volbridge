@@ -37,6 +37,21 @@ inline std::string lower_ascii(std::string s) {
   return s;
 }
 
+/* Compare two small secrets without early exits on the first mismatched byte.
+ */
+inline bool constant_time_equal(const std::string &a, const std::string &b) {
+  const size_t max_len = a.size() > b.size() ? a.size() : b.size();
+  unsigned char diff = static_cast<unsigned char>(a.size() != b.size());
+  for (size_t i = 0; i < max_len; ++i) {
+    const unsigned char ca =
+        i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
+    const unsigned char cb =
+        i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
+    diff = static_cast<unsigned char>(diff | (ca ^ cb));
+  }
+  return diff == 0;
+}
+
 /* IPv4 unicast addresses acceptable as a LAN target: rejects 0/8, loopback,
  * link-local, multicast and reserved/broadcast ranges. */
 inline bool valid_unicast_ipv4(const std::string &text) {

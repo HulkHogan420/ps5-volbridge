@@ -172,6 +172,16 @@ bool init_raw_capture_control() {
   return false;
 }
 
+void fallback_raw_capture_always(const char *reason, int value) {
+  LOG_WARN("ps5vol-ui: %s %d; streaming raw buttons continuously", reason,
+           value);
+  g_raw_capture_always.store(true, std::memory_order_release);
+  if (g_raw_control_fd >= 0) {
+    close(g_raw_control_fd);
+    g_raw_control_fd = -1;
+  }
+}
+
 void *raw_capture_thread(void *) {
   int64_t deadline_ms = 0;
   for (;;) {
@@ -187,8 +197,9 @@ void *raw_capture_thread(void *) {
     const int pr = poll(&pfd, 1, timeout);
     if (pr < 0) {
       if (errno == EINTR) continue;
-      usleep(200 * 1000);
-      continue;
+      fallback_raw_capture_always("raw capture control poll failed errno=",
+                                  errno);
+      return nullptr;
     }
     if (pr == 0) {
       g_raw_capture_active.store(false, std::memory_order_release);
@@ -196,13 +207,23 @@ void *raw_capture_thread(void *) {
       continue;
     }
     if (!(pfd.revents & POLLIN)) {
-      if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) usleep(200 * 1000);
+      if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) {
+        fallback_raw_capture_always("raw capture control error revents=",
+                                    (int)pfd.revents);
+        return nullptr;
+      }
       continue;
     }
     char buf[32];
+    bool force_sync = false;
     for (;;) {
       const ssize_t n = recv(g_raw_control_fd, buf, sizeof(buf), 0);
-      if (n > 0) continue;
+      if (n > 0) {
+        for (ssize_t i = 0; i < n; ++i) {
+          if (buf[i] == 'S') force_sync = true;
+        }
+        continue;
+      }
       if (n < 0 && errno == EINTR) continue;
       break;
     }
@@ -212,9 +233,18 @@ void *raw_capture_thread(void *) {
     if (!was_active) {
       g_raw_capture_active.store(true, std::memory_order_release);
       g_raw_sync_requested.store(true, std::memory_order_release);
+    } else if (force_sync) {
+      g_raw_sync_requested.store(true, std::memory_order_release);
     }
   }
   return nullptr;
+}
+
+void close_raw_capture_control() {
+  if (g_raw_control_fd >= 0) {
+    close(g_raw_control_fd);
+    g_raw_control_fd = -1;
+  }
 }
 
 void start_raw_capture_thread() {
@@ -225,12 +255,7 @@ void start_raw_capture_thread() {
     pthread_detach(thread);
     return;
   }
-  LOG_WARN("ps5vol-ui: raw capture thread failed rc=%d; streaming "
-           "continuously",
-           rc);
-  g_raw_capture_always.store(true, std::memory_order_release);
-  close(g_raw_control_fd);
-  g_raw_control_fd = -1;
+  fallback_raw_capture_always("raw capture thread failed rc=", rc);
 }
 
 pthread_mutex_t g_hook_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -502,17 +527,24 @@ int main(int argc, char const *argv[]) {
     load_initial_controls();
     (void)init_raw_capture_control();
 
-    if (!resolve_symbols(pid)) return -1;
+    if (!resolve_symbols(pid)) {
+      close_raw_capture_control();
+      return -1;
+    }
 
     Root_Domain = mono_get_root_domain();
     if (!Root_Domain) {
       LOG_ERROR("ps5vol-ui: no Mono root domain");
+      close_raw_capture_control();
       return -1;
     }
     if (!mono_thread_attach(Root_Domain))
       LOG_WARN("ps5vol-ui: mono_thread_attach returned null");
 
-    if (!install_pad_hook()) return -1;
+    if (!install_pad_hook()) {
+      close_raw_capture_control();
+      return -1;
+    }
   }
 
   (void)onion_ready_signal_pid(kReadyMarker, pid);

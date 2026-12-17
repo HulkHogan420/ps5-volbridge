@@ -5,6 +5,53 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v1.6.5 — Capture start sync and recovery polish
+
+Closes the remaining status/capture edge cases and makes socket and config
+failures recover without a payload restart.
+
+### Fixed
+- The status card now resets its cached connected-state key whenever the
+  locked or error message replaces it, so unlocking or recovering from a
+  config error restores “Connected” even when IP, volume and mute did not
+  change.
+- Capture start is now explicit (`/api/learn?start=1`): the host resets its
+  raw snapshot and sends a start token that makes the watcher force a fresh
+  button snapshot even if the previous capture window is still active. Rapid
+  cancel/restart no longer replays an old chord; the idle reset remains as a
+  fallback for older clients.
+- Raw-capture control-socket errors now fall back to continuous raw streaming
+  and log once instead of silently disabling press-to-bind. The watcher also
+  closes its control socket on early startup failure.
+- If the runtime-status thread fails to start, the main loop falls back to
+  refreshing the cached watcher status itself instead of leaving the PID stale.
+- The network worker now retries opening the raw-input UDP socket with backoff
+  after a transient failure instead of leaving press-to-bind unavailable until
+  restart. `do_get` also avoids a zero-length `sceHttpReadData` call when a
+  response fills its buffer.
+- GET `/api/logs` remains available when `config.ini` is unreadable/oversized
+  so diagnostics can still be viewed while repairing the file. PIN checks use
+  a constant-time comparison.
+- Discovery ignores re-entrant clicks and keeps its button disabled through
+  save/test busy periods.
+
+### Performance
+- `/api/learn` skips repeated `stat()` checks on the config cache within a
+  short 500 ms recheck window; saves still invalidate immediately.
+- The settings page caches the `#sync_age` element instead of looking it up on
+  every poll.
+
+### Developer notes
+- Added tests for lock/unlock and error-recovery status restoration, explicit
+  capture-start query handling, constant-time comparison, logs recovery with an
+  oversized config, and synchronized fake DOM text/HTML updates.
+
+### Notes
+- Reinstall for the host, settings page and worker fixes. Reboot (or reload
+  SceShellUI) when convenient to load the updated embedded watcher with start
+  tokens and control-error fallback; older loaded watchers remain compatible
+  with the v1.6.5 host.
+
 ## v1.6.4 — Smarter capture and cleaner background work
 
 Removes remaining page-ordering races and idle background work while hardening
