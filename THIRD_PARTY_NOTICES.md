@@ -8,8 +8,8 @@ GPL-3.0. The files under `upstream/` retain their original copyright and
 license headers.
 
 This project replaces the FPS/overlay parts with a small controller watcher
-(`upstream/source/fps_monitor/shellui/`) and a WiiM HTTP worker
-(`upstream/source/fps_monitor/source/`).
+(`watcher/`) and modular host services (`host/` and `common/`). Upstream
+injection/detour support libraries remain under `upstream/source/`.
 
 The GPL-3.0 does not replace the copyright or license terms attached to the
 third-party files listed below; their file-level notices are kept unchanged.
@@ -23,8 +23,8 @@ third-party files listed below; their file-level notices are kept unchanged.
 | inih | `upstream/source/include/ini.h` | Ben Hoyt ([benhoyt/inih](https://github.com/benhoyt/inih)) | BSD-3-Clause (`SPDX-License-Identifier` in the file) |
 | Hacker Disassembler Engine 64 | `upstream/source/libonion_detour/include/onion/hde64.h`, `table64.h`, `source/libonion_detour/source/hde64.cpp` | Vyacheslav Patkov | Copyright notice retained in each file |
 | ELF loader and ptrace helpers | `upstream/source/libonion_elfldr/` (`elfldr.*`, `elfldr_log.h`, `pt.*`) | John Törnblom | GNU GPL-3.0-or-later, notice in each file |
-| Media-tab tile registration (nullfs bind, `sce_sys` staging, Sony install/uninstall) | `upstream/source/fps_monitor/source/home_tile.cpp` | ps5upload by phantomptr ([phantomptr/ps5upload](https://github.com/phantomptr/ps5upload)) | GNU GPL-3.0; ported and cut down from `payload/src/register.c` and `payload/src/webui_tile.c` |
-| Overlay, FPS sampler and `libonion_*` support libraries (mostly unused here, kept from upstream) | `upstream/source/` | OnionHEN / LightningMods | GNU GPL-3.0 |
+| Media-tab tile registration (nullfs bind, `sce_sys` staging, Sony install/uninstall) | `host/home_tile.cpp` | ps5upload by phantomptr ([phantomptr/ps5upload](https://github.com/phantomptr/ps5upload)) | GNU GPL-3.0; ported and cut down from `payload/src/register.c` and `payload/src/webui_tile.c` |
+| Selected OnionHEN / LightningMods support libraries used for injection, detours, process queries and ready markers (`libonion_proc`, `libonion_platform`, `libonion_detour`, `libonion_ready`, `libonion_elfldr`, `libonion_ipc`) | `upstream/source/` | OnionHEN / LightningMods | GNU GPL-3.0 |
 | libhijacker, libNineS | `upstream/source/libhijacker/`, `upstream/source/libNineS/` | CMake headers credit ChendoChap, Specter, Znullptr (PS5SDK template) | Received under GNU GPL-3.0 with the upstream project; no file-level notice |
 | Mono runtime struct layouts | `upstream/source/shellui/include/monodef.h` | Mono project contributors | MIT (Mono runtime license) |
 | FreeBSD `kinfo_proc` layout | `upstream/source/include/freebsd-helper.h` | The Regents of the University of California / FreeBSD contributors | BSD-3-Clause |

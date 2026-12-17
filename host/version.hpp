@@ -1,0 +1,8 @@
+/* PS5 Volume Bridge version shown on the settings page and in logs. */
+#pragma once
+
+namespace ps5vol {
+
+inline constexpr const char *kVersion = "2.0.0";
+
+} // namespace ps5vol

@@ -4,4 +4,6 @@ build-*/
 *.log
 *.o
 *.a
+__pycache__/
+*.pyc
 .DS_Store

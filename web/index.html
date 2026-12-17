@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PS5 Volume Bridge</title>
+<style>
+/*__APP_CSS__*/
+</style>
+</head>
+<body>
+<main>
+  <h1>PS5 Volume Bridge</h1>
+  <p class="sub">DualSense &rarr; WiiM Amp Pro &rarr; TV over eARC/CEC</p>
+
+  <div id="status" class="card status">Loading status...</div>
+
+  <section id="pin_card" class="card" hidden>
+    <h2>Settings locked</h2>
+    <p class="fine">This page has a settings PIN. Enter it to view or change these settings.</p>
+    <label for="pin_input">PIN</label>
+    <input id="pin_input" type="password" autocomplete="off" maxlength="64">
+    <div class="row">
+      <button type="button" id="pin_btn" class="secondary-btn">Unlock</button>
+    </div>
+    <div id="pin_msg" class="msg bad"></div>
+  </section>
+
+  <form id="form" class="card" autocomplete="off">
+    <h2>Settings</h2>
+    <label for="wiim_ip">WiiM IP address</label>
+    <input id="wiim_ip" name="wiim_ip" type="text" inputmode="decimal" placeholder="192.168.1.50" required>
+    <label for="wiim_scheme">WiiM connection protocol</label>
+    <select id="wiim_scheme" name="wiim_scheme">
+      <option value="https">HTTPS (default; tested WiiM Amp Pro)</option>
+      <option value="http">HTTP (some other Linkplay devices)</option>
+    </select>
+    <button type="button" id="discover_btn" class="secondary-btn">Discover WiiM on LAN</button>
+    <div id="discover_msg" class="fine">Finds WiiM/Linkplay devices on the local network.</div>
+    <div id="discover_list" class="discover-list"></div>
+    <label for="volume_step">Volume step per press (1&ndash;20)</label>
+    <input id="volume_step" name="volume_step" type="number" min="1" max="20" step="1" value="1" required>
+    <label for="modifier_btn">Volume modifier</label>
+    <input id="control_modifier" name="control_modifier" type="hidden" value="r3">
+    <button type="button" id="modifier_btn" class="bind-btn">R3</button>
+    <div id="learn_msg" class="fine">Click the button, then press any controller button or chord (up to 4) and release to bind it.</div>
+    <label for="control_axis">Volume axis</label>
+    <select id="control_axis" name="control_axis">
+      <option value="right_y">Right stick up / down</option>
+      <option value="left_y">Left stick up / down</option>
+      <option value="dpad">D-pad up / down</option>
+    </select>
+    <p class="fine">Hold the modifier and move the selected axis up or down. Double-tap the modifier with the axis centred to toggle mute.</p>
+    <label for="new_pin">Change settings PIN (optional)</label>
+    <input id="new_pin" type="password" placeholder="Leave blank to keep current" autocomplete="new-password" maxlength="64">
+    <label class="check" for="clear_pin"><input id="clear_pin" type="checkbox"> Remove PIN protection</label>
+    <p class="fine">A PIN is optional (4&ndash;64 visible characters, no spaces; use at least 6 characters for better security). When set, it is required for the settings page API; it is not a PS5 login.</p>
+    <p class="fine" id="pin_state">PIN protection: checking...</p>
+    <button id="save" type="submit">Save &amp; apply</button>
+    <div class="row">
+      <button type="button" id="test_btn" class="secondary-btn">Test connection</button>
+    </div>
+    <p class="fine">Test connection saves the current settings, then checks whether the WiiM answers.</p>
+    <div class="row">
+      <button type="button" id="vol_down_btn" class="secondary-btn">Vol &minus;</button>
+      <button type="button" id="vol_up_btn" class="secondary-btn">Vol +</button>
+      <button type="button" id="mute_btn" class="secondary-btn">Mute</button>
+    </div>
+    <p class="fine">Quick volume test buttons send the same commands as the controller.</p>
+    <div id="msg" class="msg"></div>
+  </form>
+
+  <section class="card">
+    <h2>Controls</h2>
+    <ul>
+      <li>Hold the selected <strong>volume modifier</strong> and push the selected <strong>axis</strong> up or down to change volume. Keep holding to repeat.</li>
+      <li><strong>Double-tap the modifier</strong> with the axis centred to toggle mute.</li>
+    </ul>
+    <p class="fine">The game still receives the modifier and axis input; the gesture is not suppressed. The native TV volume overlay follows the WiiM when the TV is linked over eARC/CEC.</p>
+  </section>
+
+  <section id="diagnostics_card" class="card">
+    <h2>Diagnostics</h2>
+    <p class="fine">Version <strong id="version">...</strong> &middot; logs may contain local IP addresses; share with care.</p>
+    <p class="fine" id="runtime_status">Watcher: checking &middot; Tile: checking</p>
+    <p class="fine" id="activity_status">Last event: <span id="last_event_text">checking</span><span id="last_event_age"></span> &middot; Last WiiM error: <span id="last_error_text">checking</span><span id="last_error_age"></span></p>
+    <div class="row">
+      <button type="button" id="logs_btn" class="secondary-btn">Show logs</button>
+      <button type="button" id="logs_refresh_btn" class="secondary-btn" hidden>Refresh logs</button>
+    </div>
+    <pre id="logs" class="logs" hidden></pre>
+  </section>
+
+  <p class="foot">LAN-only settings page &middot; optional PIN, keep this PS5 on a trusted network<br>PS5 Volume Bridge</p>
+</main>
+<script>
+//__APP_JS__
+</script>
+</body>
+</html>

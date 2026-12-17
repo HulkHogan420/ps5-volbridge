@@ -1,9 +1,26 @@
-# PS5 Volume Bridge 2.0 refactor plan
+# PS5 Volume Bridge 2.0 refactor
 
-`v1.6.11` is the final 1.x baseline. Keep it tagged and green; start 2.0 work
-on a branch/worktree from that tag so the released payload, installer,
-settings page, config format, and UDP protocol remain a stable compatibility
-reference.
+**Status: implemented in v2.0.0.** `v1.6.11` remains tagged as the final 1.x
+compatibility baseline. The payload, installer, settings page, config format,
+and UDP protocol are preserved while the first-party code now lives in the
+modular layout below.
+
+## Completed scope
+
+- Shared pure helpers live under `common/`; loopback ports/tokens/packet
+  framing are centralized in `common/loopback_protocol.hpp`.
+- Host services are separated into `ConfigStore`, `WiimClient`,
+  `DiscoveryService`, `HomeTileService`, and a `SettingsBackend` interface
+  implemented by `host/default_backend.cpp`; settings HTTP tests inject fakes.
+- Watcher config polling and pending UDP send queues are extracted into
+  `watcher/controls.*` and `watcher/pending_send.hpp` with host tests.
+- The settings page is real `web/index.html`, `web/app.css`, and `web/app.js`
+  assets combined by `tools/embed_assets.py` into a generated build header.
+- Unused upstream overlay/FPS source files were removed; required OnionHEN
+  injection/detour libraries stay under `upstream/source/` with explicit CMake
+  roles.
+- Existing 1.x config files (including legacy PIN migration), API routes, UDP
+  protocol, tile ID, installer, and release asset names remain compatible.
 
 ## Goals
 
@@ -20,7 +37,7 @@ reference.
 - Preserve release/install compatibility (`volbridge.elf` asset,
   `SHA256SUMS`, `install.sh` options, payload manager layout).
 
-## Proposed layout
+## Implemented layout
 
 ```text
 common/
@@ -29,24 +46,29 @@ common/
   config_util.hpp         config parse/render + atomic read helpers
   pin_hash_util.hpp       PBKDF2 PIN hashing + verification cache helpers
   raw_capture_util.hpp    capture session IDs/acceptance helpers
+  discovery_util.hpp      pure HTTP/XML/chunked parsing helpers
   json_util.hpp
   loopback_protocol.hpp   event/raw/control packet constants + framing
 host/
   main.cpp                lifecycle, watcher injection, ready toast
-  runtime_status.hpp/.cpp
+  runtime_status.hpp/.cpp watcher/PID/injection status snapshot
+  config_store.hpp/.cpp   cached config, atomic writes, PIN migration/cache
   wiim_client.hpp/.cpp    WiiM HTTP/HTTPS API, timeouts, reconnect/sync
   net_bridge.hpp/.cpp     UDP listeners, raw capture state machine
-  discovery.hpp/.cpp      SSDP + UPnP description fetch/parse
-  home_tile.hpp/.cpp      tile files, nullfs bind, Sony registration
+  discover.hpp/.cpp       SSDP + UPnP description fetch/parse service
+  home_tile.hpp/.cpp      HomeTileService: tile files, nullfs bind, registration
   settings_server.hpp/.cpp HTTP routing, middleware, JSON/form handlers
-  config_store.hpp/.cpp   cached config load/save + migration
+  default_backend.cpp     SettingsBackend adapter for real host services
+  version.hpp             version string
 watcher/
   main.cpp                ShellUI hook + watcher threads
   controls.hpp/.cpp       config control polling/cache
+  pending_send.hpp        bounded pending event/raw snapshot queues
+  vol_watcher.hpp         pure controller gesture logic
 web/
   index.html
-  app.js
-  app.css                 embedded into the host at build time
+  app.css
+  app.js                  combined into generated C++ at build time
 tools/
   embed_assets.py         turns web assets into generated C++ at build time
 tests/
@@ -115,3 +137,11 @@ tests/
   headings continue to drive GitHub Release titles/bodies.
 - Preserve GPL-3.0-or-later licensing and upstream copyright notices; include
   `(AI-assisted)` in commits/PRs/issues/messages per repository policy.
+
+## Follow-up validation
+
+- Hardware reboot / SceShellUI reload is still recommended after updating to
+  exercise the embedded watcher build on console; host/API and build tests are
+  covered in CI.
+- Live `install.sh --uninstall --purge` remains best verified on a disposable
+  console state after reboot; mock-engine tests cover success/retry paths.

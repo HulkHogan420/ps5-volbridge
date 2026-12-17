@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /* Generates the 512x512 PS5 Volume Bridge media tile icon.
- * No dependencies; outputs upstream/source/fps_monitor/assets/volbridge_icon0.png */
+ * No dependencies; outputs assets/volbridge_icon0.png */
 'use strict';
 const fs = require('fs');
 const path = require('path');
@@ -163,7 +163,7 @@ const png = Buffer.concat([
   chunk('IDAT', zlib.deflateSync(raw, { level: 9 })),
   chunk('IEND', Buffer.alloc(0)),
 ]);
-const dest = path.join(__dirname, '..', 'upstream', 'source', 'fps_monitor', 'assets', 'volbridge_icon0.png');
+const dest = path.join(__dirname, '..', 'assets', 'volbridge_icon0.png');
 fs.mkdirSync(path.dirname(dest), { recursive: true });
 fs.writeFileSync(dest, png);
 console.log('wrote', dest, png.length, 'bytes');

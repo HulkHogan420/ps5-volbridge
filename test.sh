@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Host test suite: C++ unit tests, discovery compile check, embedded page JS
-# syntax check, and mock-engine installer tests.
+# Host test suite: C++ unit tests, socket/discovery integration checks,
+# generated web asset checks, and mock-engine installer tests.
 # Requires: g++, python3, node.
 set -euo pipefail
 
@@ -9,82 +9,86 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 CXX="${CXX:-g++}"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "${TMP_DIR}"' EXIT
+GEN_DIR="${TMP_DIR}/generated"
+mkdir -p "${GEN_DIR}"
 
 cd "${ROOT}"
+python3 tools/embed_assets.py --output "${GEN_DIR}/web_assets.hpp"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
-  -I upstream/source/fps_monitor/common \
-  -I upstream/source/fps_monitor/shellui \
-  tests/pad_test.cpp -o "${TMP_DIR}/pad_test"
+  -I common -I watcher \
+  tests/unit/pad_test.cpp -o "${TMP_DIR}/pad_test"
 "${TMP_DIR}/pad_test"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
-  -I upstream/source/fps_monitor/common \
-  tests/button_table_test.cpp -o "${TMP_DIR}/button_table_test"
+  -I common \
+  tests/unit/button_table_test.cpp -o "${TMP_DIR}/button_table_test"
 "${TMP_DIR}/button_table_test"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
-  -I upstream/source/fps_monitor/common \
-  -I upstream/source/fps_monitor/source \
-  tests/settings_util_test.cpp -o "${TMP_DIR}/settings_util_test"
+  -I common -I host \
+  tests/unit/settings_util_test.cpp -o "${TMP_DIR}/settings_util_test"
 "${TMP_DIR}/settings_util_test"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
-  -I upstream/source/fps_monitor/common \
-  tests/raw_capture_util_test.cpp -o "${TMP_DIR}/raw_capture_util_test"
+  -I common \
+  tests/unit/raw_capture_util_test.cpp -o "${TMP_DIR}/raw_capture_util_test"
 "${TMP_DIR}/raw_capture_util_test"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
-  -I upstream/source/fps_monitor/common \
-  -I upstream/source/fps_monitor/source \
-  tests/config_util_test.cpp -o "${TMP_DIR}/config_util_test"
+  -I common \
+  tests/unit/config_util_test.cpp -o "${TMP_DIR}/config_util_test"
 "${TMP_DIR}/config_util_test"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
-  -I upstream/source/fps_monitor/common \
-  -I upstream/source/fps_monitor/source \
-  tests/pin_hash_util_test.cpp -o "${TMP_DIR}/pin_hash_util_test"
+  -I common \
+  tests/unit/pin_hash_util_test.cpp -o "${TMP_DIR}/pin_hash_util_test"
 "${TMP_DIR}/pin_hash_util_test"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
-  -I upstream/source/fps_monitor/common \
-  -I upstream/source/fps_monitor/source \
-  tests/discover_util_test.cpp -o "${TMP_DIR}/discover_util_test"
+  -I common \
+  tests/unit/discover_util_test.cpp -o "${TMP_DIR}/discover_util_test"
 "${TMP_DIR}/discover_util_test"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror -pthread \
-  -I upstream/source/fps_monitor/common \
-  -I upstream/source/fps_monitor/source \
-  tests/discover_http_test.cpp -o "${TMP_DIR}/discover_http_test"
+  -I common -I host \
+  tests/integration/discover_http_test.cpp -o "${TMP_DIR}/discover_http_test"
 "${TMP_DIR}/discover_http_test"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
-  -I upstream/source/fps_monitor/source \
-  tests/home_tile_plan_test.cpp -o "${TMP_DIR}/home_tile_plan_test"
+  -I common -I host -I watcher \
+  tests/unit/home_tile_plan_test.cpp -o "${TMP_DIR}/home_tile_plan_test"
 "${TMP_DIR}/home_tile_plan_test"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
-  -I upstream/source/fps_monitor/source \
-  tests/json_util_test.cpp -o "${TMP_DIR}/json_util_test"
+  -I common \
+  tests/unit/json_util_test.cpp -o "${TMP_DIR}/json_util_test"
 "${TMP_DIR}/json_util_test"
+
+"${CXX}" -std=c++20 -Wall -Wextra -Werror \
+  -I watcher \
+  tests/unit/pending_send_test.cpp -o "${TMP_DIR}/pending_send_test"
+"${TMP_DIR}/pending_send_test"
+
+"${CXX}" -std=c++20 -Wall -Wextra -Werror \
+  -I common -I watcher \
+  -c watcher/controls.cpp -o "${TMP_DIR}/controls.o"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror -pthread \
   -DPS5VOL_HOST_TESTS \
-  -I tests/host_stubs \
-  -I upstream/source/fps_monitor/common \
-  -I upstream/source/fps_monitor/source \
-  upstream/source/fps_monitor/source/settings_server.cpp \
-  tests/settings_server_test.cpp -o "${TMP_DIR}/settings_server_test"
+  -I tests/integration/host_stubs \
+  -I common -I host -I "${GEN_DIR}" \
+  host/settings_server.cpp host/config_store.cpp \
+  tests/integration/settings_server_test.cpp -o "${TMP_DIR}/settings_server_test"
 "${TMP_DIR}/settings_server_test"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
-  -I upstream/source/fps_monitor/common \
-  -I upstream/source/fps_monitor/source \
-  -c upstream/source/fps_monitor/source/discover.cpp -o "${TMP_DIR}/discover.o"
+  -I common -I host \
+  -c host/discover.cpp -o "${TMP_DIR}/discover.o"
 
-node tests/check_page_js.js
-node tests/page_behavior_test.js
-python3 tests/install_test.py
+node tests/integration/check_page_js.js
+node tests/integration/page_behavior_test.js
+python3 tests/integration/install_test.py
 
 cat > "${TMP_DIR}/CHANGELOG.md" <<'EOF'
 # Changelog

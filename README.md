@@ -120,7 +120,7 @@ If you already run the [ps5upload](https://github.com/phantomptr/ps5upload) engi
 ```
 
 - Requirements on the computer running the script: `python3`, the ps5upload engine reachable at `http://127.0.0.1:19113`, and `curl` plus `sha256sum`/`shasum` when downloading a release (`--file` needs neither `curl` nor the checksum tools). Calls to the local engine bypass any `HTTP_PROXY`/`HTTPS_PROXY` environment settings.
-- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v1.6.11`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall [--purge]`, `--host` or `PS5_HOST`.
+- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v2.0.0`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall [--purge]`, `--host` or `PS5_HOST`.
 - Downloading a release now fails closed if `SHA256SUMS` or a SHA-256 tool is missing or the checksum does not match; `--allow-unverified` is required for old/custom releases without checksums.
 - The script requires Payload Manager to be running on the PS5. It preserves your existing autoload entries and pauses, appends `local/volbridge` only if missing, and does not enable autoload if you had disabled it (it prints a note instead).
 - After it finishes, reboot the PS5 and wait about two minutes for the ready notification, then configure the WiiM on the settings page (use **Discover WiiM on LAN**).
@@ -147,10 +147,13 @@ To ask the ps5upload engine to remove those console folders as part of uninstall
 
 `--purge` calls the engine's console delete route for `/data/ps5vol`, `/user/app/VOLB00001` and `/user/appmeta/VOLB00001`. If a path cannot be removed while the payload or tile mount is still active, the script reports the failure and exits non-zero; reboot and rerun the same command to finish.
 
-### 2.0 refactor plan
+### 2.0 architecture
 
-`v1.6.11` is the final 1.x baseline. The planned 2.0 modularization and
-compatibility constraints are documented in [`ROADMAP_2.0.md`](ROADMAP_2.0.md).
+`v2.0.0` completes the modular refactor described in
+[`ROADMAP_2.0.md`](ROADMAP_2.0.md): shared pure helpers in `common/`, host
+services in `host/`, watcher code in `watcher/`, and build-embedded web assets
+in `web/`. The upgraded payload remains compatible with `v1.x` config files,
+API routes, UDP protocol, tile title ID, installer, and release assets.
 
 ### Manual install
 
@@ -251,9 +254,9 @@ out/vol_shellui.elf    watcher, also embedded inside volbridge.elf
 
 Only `out/volbridge.elf` needs to be copied to the PS5.
 
-**Host tests:** `./test.sh` runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `pin_hash_util_test`, `config_util_test`, `discover_util_test`, `discover_http_test`, `home_tile_plan_test`, `json_util_test`), the host compiled `settings_server` HTTP integration test (including startup PIN migration), compile-checks the discovery helper, checks the embedded settings-page JavaScript syntax and behavior with Node, and runs the mock-engine installer tests (`tests/install_test.py`, including release checksum and purge paths). Requirements: `g++`, `python3`, and `node`.
+**Host tests:** `./test.sh` generates the embedded web header and runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `pin_hash_util_test`, `config_util_test`, `discover_util_test`, `home_tile_plan_test`, `json_util_test`, `pending_send_test`), socket-level discovery HTTP tests, the host compiled `settings_server` HTTP integration test (including startup PIN migration), compile-checks watcher controls and discovery helpers, checks the real `web/` JavaScript/CSS assets with Node, and runs the mock-engine installer tests (`tests/integration/install_test.py`, including release checksum and purge paths). Requirements: `g++`, `python3`, and `node`.
 
-**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `version.hpp` matches the tag (for example tag `v1.6.11` must have `kVersion = "1.6.11"`) and that `CHANGELOG.md` has an entry for the tag. It runs `clang-format --dry-run --Werror` on the project C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). The release title and body come from the matching `CHANGELOG.md` section (see [`RELEASE_NOTES_TEMPLATE.md`](RELEASE_NOTES_TEMPLATE.md)). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
+**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `host/version.hpp` matches the tag (for example tag `v2.0.0` must have `kVersion = "2.0.0"`) and that `CHANGELOG.md` has an entry for the tag. It runs `clang-format --dry-run --Werror` on all first-party C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). The release title and body come from the matching `CHANGELOG.md` section (see [`RELEASE_NOTES_TEMPLATE.md`](RELEASE_NOTES_TEMPLATE.md)). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
 
 ### Manual build
 
@@ -273,36 +276,23 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 
 ### Source layout
 
-- `upstream/source/fps_monitor/common/button_table.hpp` — shared controller button table and modifier-chord parser used by the watcher, settings server and generated page JavaScript.
-- `upstream/source/fps_monitor/shellui/vol_watcher.hpp` — pure R3/stick gesture logic (host-testable).
-- `upstream/source/fps_monitor/shellui/main.cpp` — ShellUI bootstrap, `GamePad.GetData` hook, UDP sender.
-- `upstream/source/fps_monitor/source/net_bridge.cpp` — config parser/reload, WiiM HTTPS worker with timeouts/reconnect, loopback UDP listener, status snapshot and quick-test event sender.
-- `upstream/source/fps_monitor/source/settings_server.cpp` — embedded settings page, optional PIN/host/CSRF checks, press-to-bind capture API, quick volume test, watcher/tile status, discovery/logs endpoints, JSON/form API and config writer on port 8085.
-- `upstream/source/fps_monitor/common/settings_util.hpp` — host-testable IP, PIN, form parsing and header/Host/Origin helpers shared by the settings server, watcher, network worker and tests.
-- `upstream/source/fps_monitor/common/config_util.hpp` — shared 16 KiB config reader/parser and renderer that preserves comments/unknown keys, used by the settings server, watcher and network worker.
-- `upstream/source/fps_monitor/common/pin_hash_util.hpp` — host-testable salted PBKDF2-HMAC-SHA256 PIN hash encoder/verifier.
-- `upstream/source/fps_monitor/source/runtime_status.hpp` — watcher online/PID/injection status exposed to the settings page.
-- `upstream/source/fps_monitor/source/discover.cpp` / `discover.hpp` / `discover_util.hpp` — SSDP + UPnP description discovery for WiiM/Linkplay devices (bounded/cached sockets plus host-testable parsing helpers).
-- `upstream/source/fps_monitor/source/version.hpp` — version string shown in diagnostics and logs.
-- `upstream/source/fps_monitor/source/home_tile.cpp` / `home_tile_plan.hpp` — Media-tab tile files, nullfs bind and Sony app registration.
-- `upstream/source/fps_monitor/source/volbridge_icon.c` + `assets/volbridge_icon0.png` — embedded tile icon (`tools/make_icon.js` regenerates it).
-- `upstream/source/fps_monitor/source/main.cpp` — host lifecycle, watcher injection/watchdog and ready toast.
+- `common/` — shared pure helpers/headers: `button_table.hpp`, `settings_util.hpp`, `config_util.hpp`, `pin_hash_util.hpp`, `raw_capture_util.hpp`, `loopback_protocol.hpp`, `json_util.hpp`, `discovery_util.hpp`.
+- `host/` — host payload modules: `main.cpp` (lifecycle/injection/ready toast), `runtime_status.*`, `config_store.*`, `wiim_client.*`, `net_bridge.*`, `discover.*`, `home_tile.*`, `settings_server.*` + `default_backend.cpp`, `version.hpp`, embedded icon/ELF sources.
+- `watcher/` — ShellUI hook (`main.cpp`), `controls.*` config polling cache, `pending_send.hpp` bounded pending UDP queues, `vol_watcher.hpp` pure R3/stick gesture logic.
+- `web/` — `index.html`, `app.css`, `app.js` source assets; `tools/embed_assets.py` generates the embedded C++ page header at build/test time.
+- `assets/volbridge_icon0.png` — tile icon (`tools/make_icon.js` regenerates it).
 - `install.sh` — one-command installer/uninstaller using the ps5upload engine and Payload Manager.
-- `test.sh` — local host test runner (C++ tests, page JS syntax check, mock installer test).
-- `tests/pad_test.cpp` — host unit tests for the controller gesture logic.
-- `tests/button_table_test.cpp` — host unit tests for the shared button table and modifier parser.
-- `tests/settings_util_test.cpp` / `tests/pin_hash_util_test.cpp` / `tests/config_util_test.cpp` / `tests/discover_util_test.cpp` / `tests/discover_http_test.cpp` — host unit/socket tests for validation/security helpers, PIN hashing/migration, config preservation, discovery parsing and HTTP framing/timeouts.
-- `tests/settings_server_test.cpp` + `tests/host_stubs/` — host compiled HTTP integration tests (routing, Host/PIN/CSRF middleware, slowloris deadline, PIN throttle, concurrent saves, volume/PIN/config APIs).
-- `tests/home_tile_plan_test.cpp` / `tests/json_util_test.cpp` — host unit tests for tile planning and JSON escaping.
-- `tests/check_page_js.js` / `tests/page_behavior_test.js` — Node syntax check and browserless DOM behavior test for the embedded settings page JavaScript.
-- `tests/install_test.py` — mock ps5upload-engine tests for install/uninstall/--purge/proxy bypass/release checksum paths.
+- `test.sh` — local host test runner (unit/socket/HTTP integration tests, web asset checks, mock installer test).
+- `tests/unit/` — pure header/module tests including gesture logic, button table, settings/config/PIN/discovery helpers, tile planning, JSON escaping and pending-send queues.
+- `tests/integration/` — host compiled HTTP server integration tests, discovery socket tests, host stubs, web asset JS tests and mock-engine installer tests.
+- `tools/extract_release_notes.py` — extracts release title/body from `CHANGELOG.md` for CI.
+- `tools/embed_assets.py` — combines `web/index.html`, `web/app.css` and `web/app.js` into a generated header.
 - `config.example.ini` — annotated example configuration, including optional `settings_pin`.
 - `CHANGELOG.md` — user-facing release notes; GitHub Releases use the matching section.
 - `RELEASE_NOTES_TEMPLATE.md` — guide and template for future changelog/release-note entries.
-- `tools/extract_release_notes.py` — extracts a release title/body from `CHANGELOG.md` for CI.
 - `COMPATIBILITY.md` — tested/untested hardware and feature matrix.
-- `ROADMAP_2.0.md` — final 1.x baseline notes and the planned 2.0 refactor/module layout.
-- `upstream/source/` — the OnionHEN/fps-monitor-panel support libraries kept from upstream (injection, detours, Mono helpers, etc.). Many upstream FPS/overlay files remain in the tree but are not built into `volbridge.elf`.
+- `ROADMAP_2.0.md` — completed 2.0 refactor/module layout and compatibility notes.
+- `upstream/source/` — the OnionHEN/fps-monitor-panel support libraries kept from upstream (injection, detours, Mono helpers, etc.); unused overlay/FPS source files were removed in 2.0.
 
 ## Troubleshooting
 

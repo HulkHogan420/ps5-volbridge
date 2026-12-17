@@ -5,6 +5,42 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v2.0.0 — Modular refactor and asset build
+
+Completes the 2.0 roadmap: modular common/host/watcher/web layout, extracted
+services, generated web assets, and host-testable watcher helpers while
+keeping the existing payload behavior and config/API compatibility.
+
+### Changed
+- Reorganized first-party code into `common/`, `host/`, `watcher/`, `web/`,
+  `assets/`, and `tests/unit` + `tests/integration/`; removed unused upstream
+  FPS/overlay source files from the built tree.
+- Extracted host services: `ConfigStore` (cached config, atomic writes, PIN
+  migration/cache), `WiimClient` (WiiM HTTP/HTTPS worker), `DiscoveryService`,
+  `HomeTileService`, and a `SettingsBackend` interface that decouples the
+  settings HTTP server from host networking/tile/runtime services.
+- Split watcher responsibilities with `watcher/controls.*` (config cache),
+  `watcher/pending_send.hpp` (host-testable pending UDP queues), and shared
+  `common/loopback_protocol.hpp` constants.
+- Moved the settings page into real `web/index.html`, `web/app.css`, and
+  `web/app.js` assets; `tools/embed_assets.py` generates the embedded C++
+  header during builds and tests.
+- Discovery response parsing now uses `std::string_view` slices to avoid
+  repeated chunked-body copies.
+
+### Developer notes
+- Host tests now live under `tests/unit/` and `tests/integration/`, with added
+  pending-send and web-asset checks; CI formats all first-party C++ sources
+  dynamically.
+- `ROADMAP_2.0.md` records the completed 2.0 architecture.
+
+### Notes
+- Existing `config.ini` files (including legacy plaintext PIN migration),
+  settings API routes, UDP protocol, Media-tab title, installer options, and
+  release asset names remain compatible with 1.x.
+- Reboot (or reload SceShellUI) when convenient to load the reorganized
+  embedded watcher on console.
+
 ## v1.6.11 — Final 1.x hardening and 2.0 baseline
 
 Closes the remaining 1.x race/cleanup edges, adds a PIN verification cache,
