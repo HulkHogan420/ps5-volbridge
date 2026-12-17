@@ -230,7 +230,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     <h2>Diagnostics</h2>
     <p class="fine">Version <strong id="version">...</strong> &middot; logs may contain local IP addresses; share with care.</p>
     <p class="fine" id="runtime_status">Watcher: checking &middot; Tile: checking</p>
-    <p class="fine" id="activity_status">Last event: checking &middot; Last WiiM error: checking</p>
+    <p class="fine" id="activity_status">Last event: <span id="last_event_text">checking</span><span id="last_event_age"></span> &middot; Last WiiM error: <span id="last_error_text">checking</span><span id="last_error_age"></span></p>
     <div class="row">
       <button type="button" id="logs_btn" class="secondary-btn">Show logs</button>
       <button type="button" id="logs_refresh_btn" class="secondary-btn" hidden>Refresh logs</button>
@@ -267,7 +267,10 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
   var pinMsg = document.getElementById('pin_msg');
   var diagnosticsCard = document.getElementById('diagnostics_card');
   var runtimeEl = document.getElementById('runtime_status');
-  var activityEl = document.getElementById('activity_status');
+  var lastEventTextEl = document.getElementById('last_event_text');
+  var lastEventAgeEl = document.getElementById('last_event_age');
+  var lastErrorTextEl = document.getElementById('last_error_text');
+  var lastErrorAgeEl = document.getElementById('last_error_age');
   var pinStateEl = document.getElementById('pin_state');
   var volDownBtn = document.getElementById('vol_down_btn');
   var volUpBtn = document.getElementById('vol_up_btn');
@@ -373,6 +376,12 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     if (msgEl.className !== clsName) msgEl.className = clsName;
   }
 
+  function apiJsonError(r) {
+    return r.json().catch(function () { return {}; }).then(function (j) {
+      throw new Error(j.error || ('HTTP ' + r.status));
+    });
+  }
+
   function setConfigBusy(busy) {
     configBusy = busy;
     ipEl.disabled = busy;
@@ -436,11 +445,11 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     diagnosticsCard.hidden = locked;
     if (locked) {
       pinCard.hidden = false;
+      statusEl.className = 'card status off';
+      resetStatusCache();
+      setHtml(statusEl, '<strong>Settings locked.</strong><br><span>Enter the settings PIN to continue.</span>');
       if (!pinCardShown) {
         pinCardShown = true;
-        statusEl.className = 'card status off';
-        resetStatusCache();
-        setHtml(statusEl, '<strong>Settings locked.</strong><br><span>Enter the settings PIN to continue.</span>');
         pinInput.focus();
       }
     } else {
@@ -505,9 +514,10 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     setText(runtimeEl, 'Watcher: ' + watcherText + ' \u00b7 Tile: ' + tileText);
 
     var ev = eventLabel(j.last_event);
-    var evText = ev ? ev + ageText(j.last_event_age_ms) : 'none';
-    var errText = j.last_error ? j.last_error + ageText(j.last_error_age_ms) : 'none';
-    setText(activityEl, 'Last event: ' + evText + ' \u00b7 Last WiiM error: ' + errText);
+    setText(lastEventTextEl, ev || 'none');
+    setText(lastEventAgeEl, ev ? ageText(j.last_event_age_ms) : '');
+    setText(lastErrorTextEl, j.last_error || 'none');
+    setText(lastErrorAgeEl, j.last_error ? ageText(j.last_error_age_ms) : '');
   }
 
   function load(forceFields) {
@@ -552,6 +562,9 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       statusEl.className = 'card status off';
       resetStatusCache();
       setText(statusEl, 'Settings service unavailable: ' + e.message);
+      /* Keep diagnostics reachable because /api/logs is allowed while
+       * config.ini is unreadable/oversized. */
+      diagnosticsCard.hidden = false;
     }).finally(function () {
       loadInFlight = false;
       if (forceLoadPending) {
@@ -588,7 +601,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     modBtn.textContent = 'Press a button or chord...';
     learnMsg.textContent = 'Listening... press a button or chord (up to 4), then release to confirm. Click again to cancel.';
     apiFetch('/api/learn?start=1', { cache: 'no-store' }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) return apiJsonError(r);
       return r.json();
     }).then(function (base) {
       if (!listening || session !== learnSession) return;
@@ -601,7 +614,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
         }
         learnPollInFlight = true;
         apiFetch('/api/learn', { cache: 'no-store' }).then(function (r) {
-          if (!r.ok) throw new Error('HTTP ' + r.status);
+          if (!r.ok) return apiJsonError(r);
           return r.json();
         }).then(function (j) {
           if (!listening || session !== learnSession) return;
@@ -736,7 +749,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     discoverMsg.textContent = 'Searching the LAN for WiiM/Linkplay devices...';
     discoverList.textContent = '';
     apiFetch('/api/discover', { cache: 'no-store' }).then(function (r) {
-      if (!r.ok) throw new Error('HTTP ' + r.status);
+      if (!r.ok) return apiJsonError(r);
       return r.json();
     }).then(function (list) {
       if (!list || !list.length) {

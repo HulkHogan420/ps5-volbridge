@@ -5,6 +5,41 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v1.6.6 — Capture session tags and diagnostics polish
+
+Finishes the remaining capture-session and locked-page edge cases and reduces
+unnecessary diagnostics DOM updates.
+
+### Fixed
+- Discovery and capture startup now parse JSON error responses and show the
+  specific server message (for example `config.ini is too large`) instead of
+  only `HTTP 500`.
+- If `config.ini` becomes unreadable while the page is locked, diagnostics and
+  the logs button stay reachable; after repair, a later 401 restores the locked
+  status card reliably before unlocking.
+- Raw-capture control socket drain now treats `EAGAIN`/`EWOULDBLOCK` as normal
+  completion and falls back to continuous streaming on real `recv` errors
+  instead of arming capture from a failed receive.
+- Capture-start packets carry a session ID (`'S'` + 4 bytes) that the watcher
+  echoes in raw snapshots, so the host rejects stale raw packets queued from a
+  previous capture session. The host still accepts legacy 4-byte raw packets
+  and the watcher still understands legacy single-byte control packets.
+
+### Performance
+- Activity diagnostics split event/error labels and their ages into separate
+  spans, so only the small age spans update on each poll instead of replacing
+  the full activity line.
+
+### Developer notes
+- Added page behavior tests for JSON error details in Discovery/capture
+  startup, locked-page diagnostics visibility during config errors, locked
+  status recovery, and split activity spans.
+
+### Notes
+- Reinstall for the host/settings-page fixes. Reboot (or reload SceShellUI)
+  when convenient to load the embedded watcher session-ID tagging; legacy
+  watchers remain compatible with the v1.6.6 host.
+
 ## v1.6.5 — Capture start sync and recovery polish
 
 Closes the remaining status/capture edge cases and makes socket and config

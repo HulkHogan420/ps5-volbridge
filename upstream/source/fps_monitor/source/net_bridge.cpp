@@ -191,6 +191,7 @@ uint64_t g_raw_completed_seq = 0;
 int64_t g_raw_completed_ms = 0;
 int64_t g_raw_last_learn_ms = 0;
 int64_t g_raw_last_arm_ms = 0;
+uint32_t g_raw_session_id = 0;
 
 /* One persistent unconnected UDP sender for loopback API events/arm packets. */
 pthread_mutex_t g_send_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -227,9 +228,13 @@ bool send_loopback_packet(uint16_t port, const void *data, size_t len) {
   return ok;
 }
 
-void update_raw_buttons(uint32_t mask, int64_t now) {
+void update_raw_buttons(uint32_t mask, uint32_t session, int64_t now) {
   mask &= kRawSupportedMask;
   pthread_mutex_lock(&g_raw_mu);
+  if (session != 0 && session != g_raw_session_id) {
+    pthread_mutex_unlock(&g_raw_mu);
+    return;
+  }
   if (mask != 0) {
     g_raw_active = true;
     g_raw_chord_union |= mask;
@@ -791,7 +796,14 @@ void *net_worker(void *) {
                                 (static_cast<uint32_t>(packet[1]) << 8) |
                                 (static_cast<uint32_t>(packet[2]) << 16) |
                                 (static_cast<uint32_t>(packet[3]) << 24);
-          update_raw_buttons(mask, monotonic_ms());
+          uint32_t session = 0;
+          if (n >= 8) {
+            session = static_cast<uint32_t>(packet[4]) |
+                      (static_cast<uint32_t>(packet[5]) << 8) |
+                      (static_cast<uint32_t>(packet[6]) << 16) |
+                      (static_cast<uint32_t>(packet[7]) << 24);
+          }
+          update_raw_buttons(mask, session, monotonic_ms());
         }
       }
     }
@@ -882,26 +894,44 @@ void net_bridge_request_reload(void) {
 
 void net_bridge_arm_raw_capture(bool start) {
   const int64_t now = monotonic_ms();
-  bool send_arm = false;
+  bool send_start = false;
+  bool send_refresh = false;
+  uint32_t session_id = 0;
   pthread_mutex_lock(&g_raw_mu);
-  if (start || g_raw_last_learn_ms == 0 ||
-      now - g_raw_last_learn_ms > kRawCaptureIdleMs) {
-    /* Start each capture session from a clean host-side snapshot. */
+  const bool reset = start || g_raw_last_learn_ms == 0 ||
+                     now - g_raw_last_learn_ms > kRawCaptureIdleMs;
+  if (reset) {
+    /* Start each capture session from a clean host-side snapshot and tagged
+     * watcher packets; stale packets from the previous session are ignored. */
+    ++g_raw_session_id;
+    if (g_raw_session_id == 0) ++g_raw_session_id;
+    session_id = g_raw_session_id;
     g_raw_current = 0;
     g_raw_chord_union = 0;
     g_raw_last_chord = 0;
     g_raw_active = false;
-  }
-  if (start || g_raw_last_arm_ms == 0 ||
-      now - g_raw_last_arm_ms >= kRawArmRefreshMs) {
     g_raw_last_arm_ms = now;
-    send_arm = true;
+    send_start = true;
+  } else if (g_raw_last_arm_ms == 0 ||
+             now - g_raw_last_arm_ms >= kRawArmRefreshMs) {
+    g_raw_last_arm_ms = now;
+    send_refresh = true;
   }
   g_raw_last_learn_ms = now;
   pthread_mutex_unlock(&g_raw_mu);
-  if (send_arm) {
-    /* 'S' forces a fresh watcher snapshot; 'A' only extends the window. */
-    const char token = start ? 'S' : 'A';
+  if (send_start) {
+    /* 'S' + session ID resets/forces a fresh watcher snapshot. */
+    char packet[5] = {
+        'S',
+        static_cast<char>(session_id & 0xff),
+        static_cast<char>((session_id >> 8) & 0xff),
+        static_cast<char>((session_id >> 16) & 0xff),
+        static_cast<char>((session_id >> 24) & 0xff),
+    };
+    (void)send_loopback_packet(kRawControlPort, packet, sizeof(packet));
+  } else if (send_refresh) {
+    /* 'A' only extends the capture window. */
+    const char token = 'A';
     (void)send_loopback_packet(kRawControlPort, &token, 1);
   }
 }

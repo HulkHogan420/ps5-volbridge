@@ -110,6 +110,8 @@ async function main() {
     calls: [],
     configGetCalls: 0,
     configError: '',
+    discoverError: '',
+    learnError: '',
     holdConfig: false,
     heldConfig: [],
     holdLearn: false,
@@ -134,10 +136,10 @@ async function main() {
     state.calls.push({ url, options: opts, headers });
     if (url === '/api/config' && (!opts.method || opts.method === 'GET')) {
       state.configGetCalls += 1;
-      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
-        return response(401, { ok: false, error: 'PIN required' });
       if (state.configError)
         return response(500, { ok: false, error: state.configError });
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
       const payload = Object.assign({}, state.config, {
         pin_set: !!state.pin,
       });
@@ -168,9 +170,15 @@ async function main() {
         return response(401, { ok: false, error: 'PIN required' });
       return response(200, { ok: true });
     }
-    if (url === '/api/discover') return response(200, []);
+    if (url === '/api/discover') {
+      if (state.discoverError)
+        return response(500, { ok: false, error: state.discoverError });
+      return response(200, []);
+    }
     if (url === '/api/logs') return response(200, { host: '', watcher: '', crash: '' });
     if (url === '/api/learn' || url === '/api/learn?start=1') {
+      if (state.learnError)
+        return response(500, { ok: false, error: state.learnError });
       if (url === '/api/learn?start=1') state.learnStarts += 1;
       const payload = Object.assign({}, state.learnPayload);
       if (state.holdLearn) {
@@ -210,7 +218,9 @@ async function main() {
   assert.strictEqual(el('pin_state').textContent, 'PIN protection: Off');
   assert(el('runtime_status').textContent.includes('Watcher: online'));
   assert(el('runtime_status').textContent.includes('Tile: installed'));
-  assert(el('activity_status').textContent.includes('volume up'));
+  assert(el('last_event_text').textContent.includes('volume up'));
+  assert(el('last_event_age').textContent.includes('s ago'));
+  assert.strictEqual(el('last_error_text').textContent, 'none');
   assert.strictEqual(el('wiim_scheme').value, 'https');
 
   // Hidden pages pause polling; becoming visible refreshes once.
@@ -411,6 +421,46 @@ async function main() {
   state.configError = '';
   state.intervalCallbacks[0]();
   await flush();
+  assert(el('status').innerHTML.includes('Connected'));
+
+  // Discovery and capture startup surface server JSON error details.
+  state.discoverError = 'config.ini is too large';
+  el('discover_btn').dispatch('click');
+  await flush();
+  assert(el('discover_msg').textContent.includes('config.ini is too large'));
+  state.discoverError = '';
+  el('discover_btn').dispatch('click');
+  await flush();
+  assert(el('discover_msg').textContent.includes('No WiiM/Linkplay'));
+  state.learnError = 'config.ini is too large';
+  el('modifier_btn').dispatch('click');
+  await flush();
+  assert(el('learn_msg').textContent.includes(
+    'Could not start capture: config.ini is too large'));
+  state.learnError = '';
+
+  // If config becomes unreadable while locked, diagnostics/logs stay visible;
+  // after repair the card returns to the locked message and can unlock.
+  state.pin = 'lock2';
+  state.intervalCallbacks[0]();
+  await flush();
+  assert.strictEqual(el('form').hidden, true);
+  assert.strictEqual(el('diagnostics_card').hidden, true);
+  assert(el('status').innerHTML.includes('Settings locked.'));
+  state.configError = 'config.ini is too large';
+  state.intervalCallbacks[0]();
+  await flush();
+  assert(el('status').textContent.includes('config.ini is too large'));
+  assert.strictEqual(el('diagnostics_card').hidden, false);
+  state.configError = '';
+  state.intervalCallbacks[0]();
+  await flush();
+  assert(el('status').innerHTML.includes('Settings locked.'));
+  assert.strictEqual(el('diagnostics_card').hidden, true);
+  el('pin_input').value = 'lock2';
+  el('pin_btn').dispatch('click');
+  await flush();
+  assert.strictEqual(el('form').hidden, false);
   assert(el('status').innerHTML.includes('Connected'));
 
   console.log('settings page behavior tests passed');

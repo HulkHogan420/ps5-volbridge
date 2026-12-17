@@ -39,6 +39,7 @@ extern "C" {
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -115,6 +116,7 @@ void send_event(char event) {
 int g_raw_fd = -1;
 sockaddr_in g_raw_addr{};
 int64_t g_raw_retry_ms = 0;
+std::atomic<uint32_t> g_raw_session{0};
 
 /* Raw button snapshots for the settings page's press-to-bind capture. Only
  * the primary controller (device index 0) is sent, and only when the
@@ -130,11 +132,16 @@ void send_raw_buttons(uint32_t mask) {
       return;
     }
   }
-  unsigned char packet[4] = {
+  const uint32_t session = g_raw_session.load(std::memory_order_acquire);
+  unsigned char packet[8] = {
       static_cast<unsigned char>(mask & 0xff),
       static_cast<unsigned char>((mask >> 8) & 0xff),
       static_cast<unsigned char>((mask >> 16) & 0xff),
       static_cast<unsigned char>((mask >> 24) & 0xff),
+      static_cast<unsigned char>(session & 0xff),
+      static_cast<unsigned char>((session >> 8) & 0xff),
+      static_cast<unsigned char>((session >> 16) & 0xff),
+      static_cast<unsigned char>((session >> 24) & 0xff),
   };
   (void)sendto(g_raw_fd, packet, sizeof(packet), 0,
                reinterpret_cast<sockaddr *>(&g_raw_addr), sizeof(g_raw_addr));
@@ -142,7 +149,9 @@ void send_raw_buttons(uint32_t mask) {
 
 /* Press-to-bind capture is armed by the host over UDP when the settings page
  * polls /api/learn. Raw button packets are only streamed while a capture is
- * armed, so ordinary gameplay button presses do not wake the host worker. */
+ * armed, so ordinary gameplay button presses do not wake the host worker.
+ * 'S' start packets carry a capture session ID echoed in raw packets so the
+ * host can drop packets queued from a previous capture. */
 int g_raw_control_fd = -1;
 std::atomic<bool> g_raw_capture_active{false};
 std::atomic<bool> g_raw_capture_always{false};
@@ -216,17 +225,41 @@ void *raw_capture_thread(void *) {
     }
     char buf[32];
     bool force_sync = false;
+    bool got_packet = false;
+    bool recv_failed = false;
     for (;;) {
       const ssize_t n = recv(g_raw_control_fd, buf, sizeof(buf), 0);
       if (n > 0) {
-        for (ssize_t i = 0; i < n; ++i) {
-          if (buf[i] == 'S') force_sync = true;
+        got_packet = true;
+        if (buf[0] == 'S') {
+          force_sync = true;
+          if (n >= 5) {
+            const uint32_t session =
+                static_cast<uint32_t>(static_cast<unsigned char>(buf[1])) |
+                (static_cast<uint32_t>(static_cast<unsigned char>(buf[2]))
+                 << 8) |
+                (static_cast<uint32_t>(static_cast<unsigned char>(buf[3]))
+                 << 16) |
+                (static_cast<uint32_t>(static_cast<unsigned char>(buf[4]))
+                 << 24);
+            if (session != 0)
+              g_raw_session.store(session, std::memory_order_release);
+          }
         }
         continue;
       }
-      if (n < 0 && errno == EINTR) continue;
+      if (n == 0) break;
+      if (errno == EINTR) continue;
+      if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+      recv_failed = true;
       break;
     }
+    if (recv_failed) {
+      fallback_raw_capture_always("raw capture control recv failed errno=",
+                                  errno);
+      return nullptr;
+    }
+    if (!got_packet) continue;
     const bool was_active =
         g_raw_capture_active.load(std::memory_order_relaxed);
     deadline_ms = monotonic_ms() + kRawCaptureMs;
