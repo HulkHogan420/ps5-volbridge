@@ -23,6 +23,7 @@
 #include "config_store.hpp"
 #include "config_util.hpp"
 #include "loopback_protocol.hpp"
+#include "output_credentials.hpp"
 #include "outputs/output_config.hpp"
 #include "outputs/output_registry.hpp"
 #include "outputs/profile_factory.hpp"
@@ -357,6 +358,9 @@ ConfigLoadResult read_config(Config &out) {
   out = ps5vol::host::output_config_from_values(values);
   if (!ps5vol::host::output_registry().has(out.id))
     return ConfigLoadResult::UnknownOutput;
+  std::map<std::string, std::string> options;
+  (void)ps5vol::host::load_output_options(out.id, options);
+  out.options = std::move(options);
   return ConfigLoadResult::Ok;
 }
 

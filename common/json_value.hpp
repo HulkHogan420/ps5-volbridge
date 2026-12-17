@@ -367,6 +367,23 @@ inline bool to_int(const Value &value, int &out) {
   return true;
 }
 
+inline bool to_double(const Value &value, double &out) {
+  if (value.is_number()) {
+    out = value.number;
+    return true;
+  }
+  if (!value.is_string()) return false;
+  std::string_view text;
+  trim_copy(value.string_value, text);
+  if (text.empty()) return false;
+  std::string clean(text);
+  char *end = nullptr;
+  const double v = std::strtod(clean.c_str(), &end);
+  if (!end || *end != '\0') return false;
+  out = v;
+  return true;
+}
+
 inline void append_json_string(const std::string &in, std::string &out) {
   out.push_back('"');
   for (const unsigned char c : in) {

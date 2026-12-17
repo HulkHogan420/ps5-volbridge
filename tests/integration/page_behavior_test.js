@@ -133,8 +133,22 @@ async function main() {
         volume_min: 0,
         volume_max: 100,
       },
+      {
+        id: 'vizio',
+        name: 'Vizio SmartCast',
+        builtin: true,
+        supports_mute: true,
+        supports_discovery: false,
+        volume_min: 0,
+        volume_max: 100,
+        supports_pairing: true,
+        credential_keys: ['auth_token'],
+        auth_set: [],
+      },
     ],
     outputProfiles: {},
+    outputAuth: {},
+    lastPair: null,
     outputTestError: '',
     intervalCallbacks: [],
     timeouts: [],
@@ -203,6 +217,25 @@ async function main() {
       if (state.outputTestError)
         return response(502, { ok: false, error: state.outputTestError });
       return response(200, { ok: true, volume: 42, mute: 1 });
+    }
+    if (url === '/api/outputs/vizio/auth' && opts.method === 'POST') {
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
+      state.outputAuth = JSON.parse(opts.body || '{}');
+      const vizio = state.outputs.find((o) => o.id === 'vizio');
+      if (vizio) vizio.auth_set = Object.keys(state.outputAuth);
+      return response(200, { ok: true });
+    }
+    if (url === '/api/outputs/vizio/pair' && opts.method === 'POST') {
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
+      const body = JSON.parse(opts.body || '{}');
+      state.lastPair = body;
+      if (!body.pin)
+        return response(200, { ok: true, need_pin: true, message: 'Enter PIN shown on TV' });
+      const vizio = state.outputs.find((o) => o.id === 'vizio');
+      if (vizio) vizio.auth_set = ['auth_token'];
+      return response(200, { ok: true, need_pin: false, message: 'Paired.' });
     }
     if (url.indexOf('/api/outputs/custom:') === 0 && opts.method === 'POST') {
       if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
@@ -621,6 +654,30 @@ async function main() {
   assert(!state.outputs.some((o) => o.id === 'custom:living-room-amp'));
   assert.strictEqual(outputRow('custom:living-room-amp'), null);
   assert(el('output_msg').textContent.includes('Deleted custom output.'));
+
+  // Built-in output setup: save credentials and pairing PIN flow.
+  const vizioRow = outputRow('vizio');
+  assert(vizioRow && vizioRow.children.length === 2);
+  vizioRow.children[1].dispatch('click');
+  assert.strictEqual(el('output_setup').hidden, false);
+  const fields = el('output_setup_fields').children;
+  const tokenInput = fields.find((c) => c.id === 'output_setup_field_auth_token');
+  assert(tokenInput);
+  tokenInput.value = 'vizio-secret';
+  el('output_setup_save_btn').dispatch('click');
+  await flush();
+  assert.strictEqual(state.outputAuth.auth_token, 'vizio-secret');
+  el('output_pair_btn').dispatch('click');
+  await flush();
+  assert(state.lastPair && state.lastPair.ip === '192.168.1.50');
+  assert(el('output_setup_msg').textContent.includes('Enter PIN'));
+  el('output_pair_pin').value = '1234';
+  el('output_pair_btn').dispatch('click');
+  await flush();
+  assert.strictEqual(state.lastPair.pin, '1234');
+  assert(el('output_setup_msg').textContent.includes('Paired.'));
+  el('output_setup_cancel_btn').dispatch('click');
+  assert.strictEqual(el('output_setup').hidden, true);
 
   console.log('settings page behavior tests passed');
 }

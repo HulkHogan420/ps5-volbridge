@@ -358,6 +358,40 @@ inline std::string xml_decode(const std::string &s) {
   return out;
 }
 
+inline std::string xml_attribute(const std::string &xml, const char *tag,
+                                 const char *attr) {
+  const std::string open_start = std::string("<") + tag;
+  size_t pos = 0;
+  while ((pos = xml.find(open_start, pos)) != std::string::npos) {
+    const size_t after = pos + open_start.size();
+    if (after >= xml.size() ||
+        (xml[after] != '>' && xml[after] != '/' && !xml_is_space(xml[after]))) {
+      pos = after;
+      continue;
+    }
+    const size_t gt = xml.find('>', after);
+    if (gt == std::string::npos) return "";
+    const std::string tag_text = xml.substr(after, gt - after);
+    const std::string needle = std::string(attr) + "=";
+    size_t search = 0;
+    while ((search = tag_text.find(needle, search)) != std::string::npos) {
+      if (search > 0 && !xml_is_space(tag_text[search - 1])) {
+        search += needle.size();
+        continue;
+      }
+      size_t value_pos = search + needle.size();
+      if (value_pos >= tag_text.size()) return "";
+      const char quote = tag_text[value_pos];
+      if (quote != '"' && quote != '\'') return "";
+      const size_t end = tag_text.find(quote, value_pos + 1);
+      if (end == std::string::npos) return "";
+      return xml_decode(tag_text.substr(value_pos + 1, end - value_pos - 1));
+    }
+    pos = gt + 1;
+  }
+  return "";
+}
+
 inline std::string xml_tag(const std::string &xml, const char *tag) {
   const std::string open_start = std::string("<") + tag;
   const std::string close_start = std::string("</") + tag;

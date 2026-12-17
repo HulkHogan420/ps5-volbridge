@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "id": "home-assistant-media-player",
+  "name": "Home Assistant media_player",
+  "description": "Example Home Assistant REST bridge. Replace the base URL, entity_id and long-lived bearer token; volume_level is 0-1 so scale=100 maps it to 0-100.",
+  "base": {
+    "scheme": "http",
+    "port": 8123
+  },
+  "volume": {
+    "min": 0,
+    "max": 100,
+    "unmute_on_volume": true
+  },
+  "status": {
+    "method": "GET",
+    "path": "/api/states/media_player.living_room",
+    "headers": {
+      "Authorization": "Bearer REPLACE_WITH_LONG_LIVED_TOKEN"
+    },
+    "volume": {
+      "type": "json",
+      "path": "attributes.volume_level",
+      "scale": 100
+    },
+    "mute": {
+      "type": "json",
+      "path": "attributes.is_volume_muted"
+    }
+  },
+  "commands": {
+    "volume_up": [
+      {
+        "method": "POST",
+        "path": "/api/services/media_player/volume_set",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer REPLACE_WITH_LONG_LIVED_TOKEN"
+        },
+        "body": "{\"entity_id\":\"media_player.living_room\",\"volume_level\":{target_ratio}}"
+      }
+    ],
+    "volume_down": [
+      {
+        "method": "POST",
+        "path": "/api/services/media_player/volume_set",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer REPLACE_WITH_LONG_LIVED_TOKEN"
+        },
+        "body": "{\"entity_id\":\"media_player.living_room\",\"volume_level\":{target_ratio}}"
+      }
+    ],
+    "mute_on": [
+      {
+        "method": "POST",
+        "path": "/api/services/media_player/volume_mute",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer REPLACE_WITH_LONG_LIVED_TOKEN"
+        },
+        "body": "{\"entity_id\":\"media_player.living_room\",\"is_volume_muted\":true}"
+      }
+    ],
+    "mute_off": [
+      {
+        "method": "POST",
+        "path": "/api/services/media_player/volume_mute",
+        "headers": {
+          "Content-Type": "application/json",
+          "Authorization": "Bearer REPLACE_WITH_LONG_LIVED_TOKEN"
+        },
+        "body": "{\"entity_id\":\"media_player.living_room\",\"is_volume_muted\":false}"
+      }
+    ]
+  }
+}

@@ -8,7 +8,8 @@ namespace ps5vol::host {
 void OutputRegistry::register_output(
     const std::string &id, const std::string &display_name,
     const OutputCapabilities &capabilities, bool builtin, Factory factory,
-    const std::vector<ps5vol::discover::DiscoveryRule> &discovery_rules) {
+    const std::vector<ps5vol::discover::DiscoveryRule> &discovery_rules,
+    const std::vector<std::string> &credential_keys, bool supports_pairing) {
   pthread_mutex_lock(&mu_);
   for (Entry &entry : entries_) {
     if (entry.descriptor.id == id) {
@@ -16,6 +17,8 @@ void OutputRegistry::register_output(
       entry.descriptor.capabilities = capabilities;
       entry.descriptor.builtin = builtin;
       entry.descriptor.discovery_rules = discovery_rules;
+      entry.descriptor.credential_keys = credential_keys;
+      entry.descriptor.supports_pairing = supports_pairing;
       entry.factory = std::move(factory);
       ++generation_;
       pthread_mutex_unlock(&mu_);
@@ -28,6 +31,8 @@ void OutputRegistry::register_output(
   entry.descriptor.capabilities = capabilities;
   entry.descriptor.builtin = builtin;
   entry.descriptor.discovery_rules = discovery_rules;
+  entry.descriptor.credential_keys = credential_keys;
+  entry.descriptor.supports_pairing = supports_pairing;
   entry.factory = std::move(factory);
   entries_.push_back(std::move(entry));
   ++generation_;

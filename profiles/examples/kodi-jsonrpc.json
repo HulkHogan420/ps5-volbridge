@@ -1,0 +1,73 @@
+{
+  "schema": 1,
+  "id": "kodi-jsonrpc",
+  "name": "Kodi (JSON-RPC)",
+  "description": "Kodi media center JSON-RPC over HTTP (enable web server on port 8080).",
+  "base": {
+    "scheme": "http",
+    "port": 8080
+  },
+  "volume": {
+    "min": 0,
+    "max": 100,
+    "unmute_on_volume": true
+  },
+  "status": {
+    "method": "POST",
+    "path": "/jsonrpc",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body": "{\"jsonrpc\":\"2.0\",\"method\":\"Application.GetProperties\",\"params\":{\"properties\":[\"volume\",\"muted\"]},\"id\":1}",
+    "volume": {
+      "type": "json",
+      "path": "result.volume"
+    },
+    "mute": {
+      "type": "json",
+      "path": "result.muted"
+    }
+  },
+  "commands": {
+    "volume_up": [
+      {
+        "method": "POST",
+        "path": "/jsonrpc",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"method\":\"Application.SetVolume\",\"params\":{\"volume\":{target}},\"id\":1}"
+      }
+    ],
+    "volume_down": [
+      {
+        "method": "POST",
+        "path": "/jsonrpc",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"method\":\"Application.SetVolume\",\"params\":{\"volume\":{target}},\"id\":1}"
+      }
+    ],
+    "mute_on": [
+      {
+        "method": "POST",
+        "path": "/jsonrpc",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"method\":\"Application.SetMute\",\"params\":{\"mute\":true},\"id\":1}"
+      }
+    ],
+    "mute_off": [
+      {
+        "method": "POST",
+        "path": "/jsonrpc",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"jsonrpc\":\"2.0\",\"method\":\"Application.SetMute\",\"params\":{\"mute\":false},\"id\":1}"
+      }
+    ]
+  }
+}

@@ -81,6 +81,21 @@
       <button type="button" id="new_output_btn" class="secondary-btn">New custom HTTP output</button>
     </div>
     <div id="output_msg" class="msg"></div>
+    <div id="output_setup" hidden>
+      <h3 id="output_setup_title">Output setup</h3>
+      <p class="fine">Credentials are stored only on the PS5 (mode 0600) and are not shown again after saving.</p>
+      <div id="output_setup_fields"></div>
+      <label for="output_pair_pin" id="output_pair_pin_label" hidden>TV pairing PIN (if shown on screen)</label>
+      <input id="output_pair_pin" type="text" maxlength="64" hidden autocomplete="off">
+      <div class="row">
+        <button type="button" id="output_pair_btn" class="secondary-btn" hidden>Pair / refresh token</button>
+        <button type="button" id="output_setup_save_btn" class="secondary-btn">Save credentials</button>
+      </div>
+      <div class="row">
+        <button type="button" id="output_setup_cancel_btn" class="secondary-btn">Cancel</button>
+      </div>
+      <div id="output_setup_msg" class="msg"></div>
+    </div>
     <div id="output_editor" hidden>
       <h3 id="output_editor_title">Custom HTTP output</h3>
       <label for="output_id">Profile ID</label>

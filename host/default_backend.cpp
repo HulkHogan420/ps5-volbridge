@@ -55,6 +55,35 @@ public:
     result.error = probed.error;
     return result;
   }
+  OutputPairResult pair_output(const std::string &id, const std::string &ip,
+                               const std::string &pin) override {
+    OutputPairResult result;
+    auto backend = output_registry().create(id);
+    if (!backend) {
+      result.error = "output not found";
+      return result;
+    }
+    OutputConfig cfg;
+    cfg.id = id;
+    cfg.ip = ip;
+    cfg.scheme.clear();
+    cfg.port = 0;
+    (void)backend->configure(cfg);
+    if (!backend->pairing_supported()) {
+      result.error = "pairing is not supported by this output";
+      return result;
+    }
+    if (!backend->pair(pin, result.credentials, result.error)) {
+      if (backend->pair_needs_pin() && pin.empty())
+        result.need_pin = true;
+      else
+        result.error = result.error.empty() ? "pairing failed" : result.error;
+      return result;
+    }
+    result.ok = true;
+    result.message = "paired";
+    return result;
+  }
 };
 
 } // namespace

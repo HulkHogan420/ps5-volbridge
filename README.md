@@ -2,8 +2,8 @@
   <img src="docs/assets/social-preview.png" alt="PS5 Volume Bridge — control your amplifier from a DualSense on a jailbroken PS5" width="860">
   <h1>PS5 Volume Bridge</h1>
   <p><strong>Control your TV volume from a DualSense on a jailbroken PS5.</strong><br>
-  WiiM / Linkplay · Yamaha MusicCast · Sonos · Custom HTTP profiles<br>
-  No phone, no PC, no Home Assistant needed while you play.</p>
+  17 built-in output adapters · amps · AV receivers · smart TVs · Cast · Home Assistant · custom HTTP profiles<br>
+  No phone, no PC, no cloud account needed while you play.</p>
   <p>
     <a href="https://github.com/HulkHogan420/ps5-volbridge/releases/latest"><img src="https://img.shields.io/github/v/release/HulkHogan420/ps5-volbridge?style=for-the-badge&logo=github&color=4f9cf9" alt="Latest release"></a>
     <a href="https://github.com/HulkHogan420/ps5-volbridge/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/HulkHogan420/ps5-volbridge/build.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white" alt="Build status"></a>
@@ -12,9 +12,9 @@
   </p>
 </div>
 
-`volbridge.elf` runs in the background on a jailbroken PS5, watches controller gestures in the system UI, and sends volume/mute commands over your local network to the selected output backend: **WiiM/Linkplay**, **Yamaha MusicCast**, **Sonos**, or a user-defined **custom HTTP profile**. In an eARC/CEC setup the amplifier attenuates the audio and the TV's native volume overlay follows it. A built-in settings page and a **PS5 Volume Bridge** tile in the Media tab let you manage everything from a phone, PC, or the console itself.
+`volbridge.elf` runs in the background on a jailbroken PS5, watches controller gestures in the system UI, and sends volume/mute/relative-key commands over your local network to the selected output backend. Built-ins cover **amplifiers and streamers** (WiiM/Linkplay, Yamaha MusicCast, Sonos, BluOS/Bluesound/NAD, generic UPnP/DLNA), **AV receivers** (Denon/Marantz, HEOS, Onkyo/Pioneer/Integra), **smart TVs** (Roku TV, Sony Bravia, Philips JointSpace, Vizio SmartCast, Panasonic VIERA, LG webOS, Samsung Tizen), **Google Cast / Android TV** devices, and **Home Assistant REST** media players — plus user-defined **custom HTTP profiles**. In an eARC/CEC setup the amplifier attenuates the audio and the TV's native volume overlay follows it. A built-in settings page and a **PS5 Volume Bridge** tile in the Media tab let you manage everything from a phone, PC, or the console itself, including per-output credentials and TV pairing.
 
-> Tested on PS5 system software **13.60** with a **WiiM Amp Pro** on firmware `Linkplay.5.2.834734`; custom HTTP profiles and enriched discovery were also verified on the console. MusicCast and Sonos are covered by host mock-server tests and are waiting for hardware reports — see [`COMPATIBILITY.md`](COMPATIBILITY.md).
+> Tested on PS5 system software **13.60** with a **WiiM Amp Pro** on firmware `Linkplay.5.2.834734`; custom HTTP profiles and enriched discovery were also verified on the console. All additional built-in adapters are covered by host mock HTTP/TCP/WebSocket/Cast tests and are waiting for real-hardware reports — see [`COMPATIBILITY.md`](COMPATIBILITY.md).
 >
 > This is homebrew for a jailbroken console. It is not affiliated with Sony Interactive Entertainment or WiiM / Linkplay. Use at your own risk.
 
@@ -23,9 +23,10 @@
 | | |
 | --- | --- |
 | 🎮 **Controller-first** | Hold `R3` + stick to change volume, double-tap `R3` to mute. Rebind any button or chord, choose right stick, left stick or D-pad, and keep playing. |
-| 🔊 **Multi-output** | One payload for **WiiM / Linkplay**, **Yamaha MusicCast**, **Sonos**, and anything that speaks simple HTTP(S). |
-| 🧩 **Custom HTTP profiles** | Drop a JSON profile in `/data/ps5vol/outputs/` or build one in the settings UI: JSON-path or regex status parsers, multi-step commands, static headers, scaling. |
-| 🔎 **Smart discovery** | SSDP/UPnP finds matching WiiM/Linkplay, MusicCast, Sonos and custom-profile devices, then fills the IP and selects the output in one click. |
+| 🔊 **17 built-in outputs** | One payload for WiiM/Linkplay, MusicCast, Sonos, BluOS, Denon/Marantz, HEOS, Onkyo/Pioneer, Roku TV, Bravia, Philips, UPnP, Vizio, Panasonic, LG webOS, Samsung Tizen, Google Cast/Android TV, and Home Assistant. |
+| 🧩 **Custom HTTP profiles** | Drop a JSON profile in `/data/ps5vol/outputs/` or build one in the settings UI: JSON/regex status parsers, decimal scaling, multi-step commands, static headers, ratio placeholders and relative keypress mode. |
+| 🔐 **Credentials & pairing** | Per-output Setup panel for PSKs/tokens/entity IDs and pairing flows for LG webOS, Samsung Tizen and Vizio SmartCast; secrets stay in a `0600` host file and are never returned by the API. |
+| 🔎 **Smart discovery** | SSDP/UPnP finds matching devices by built-in output rules and custom profile `discovery` rules, then fills the IP and selects the output in one click. |
 | 📱 **No extra app** | Settings page served from the PS5 itself on port 8085, optionally PIN-protected, with no cloud or external assets. |
 | 🧱 **Built for PS5** | Embedded ShellUI watcher, automatic Media-tab tile (`VOLB00001`), one-command installer, and live config reload instead of rebooting. |
 
@@ -53,11 +54,25 @@
 | Output ID | What it talks to | Notes |
 | --- | --- | --- |
 | `wiim` (default) | WiiM / Linkplay `httpapi.asp` over HTTPS or HTTP | Existing config and behavior unchanged; `wiim_scheme` applies here. |
-| `musiccast` | Yamaha MusicCast YXC local API | HTTP/JSON; maps the device volume range to 0–100. Host-tested. |
-| `sonos` | Sonos local UPnP RenderingControl SOAP | TCP port 1400; controls the player at the configured IP. Host-tested. |
-| `custom:<id>` | Any simple HTTP(S) status/control API | Declarative JSON profile in `/data/ps5vol/outputs/<id>.json`; see [`profiles/README.md`](profiles/README.md). |
+| `musiccast` | Yamaha MusicCast YXC local API | HTTP/JSON; maps the device volume range to 0–100. |
+| `sonos` | Sonos local UPnP RenderingControl SOAP | TCP port 1400; controls the player at the configured IP. |
+| `bluos` | Bluesound / NAD BluOS HTTP API | Port 11000 XML status + `/Volume` commands. |
+| `denon` | Denon / Marantz AVRs over TCP port 23 | AVR ASCII control protocol; absolute volume + mute. |
+| `heos` | Denon / Marantz HEOS speakers and amps | HEOS CLI over TCP port 1255; optional `pid` credential. |
+| `onkyo` | Onkyo / Pioneer / Integra eISCP receivers | TCP port 60128 binary-framed protocol. |
+| `roku_tv` | Roku TV ECP HTTP | Port 8060; relative volume keys + `query/audio-device` (Roku OS 16.1+). Enable “Control by mobile apps”. |
+| `bravia` | Sony Bravia REST JSON-RPC | HTTP `/sony/audio`; set `psk` in Setup if IP control uses a pre-shared key. |
+| `philips_js` | Philips TV JointSpace JSON API | Tries HTTP 1925 and HTTPS 1926; optional `username`/`password` credentials. |
+| `upnp` | Generic UPnP/DLNA RenderingControl SOAP | Probes the device description for the RenderingControl control URL. |
+| `vizio` | Vizio SmartCast HTTPS API | HTTPS port 7345/9000; pair from Setup to store `auth_token`; relative volume keys. |
+| `panasonic` | Panasonic VIERA classic NRC/DMR SOAP | HTTP port 55000; classic non-encrypted models. |
+| `lg_webos` | LG webOS TV SSAP WebSocket | Pair from Setup to store `client_key`; `ws://:3000` or `wss://:3001`. |
+| `samsung` | Samsung Tizen TV WebSocket remote | Pair from Setup to store `token`; `ws://:8001` or `wss://:8002`; relative keys. |
+| `cast` | Google Cast receiver volume (Chromecast / Google TV / Android TV) | TLS port 8009 + Cast protobuf; set the device’s volume control to Cast/HDMI-CEC as needed. |
+| `homeassistant` | Home Assistant REST media_player entity | Set `entity_id` and a long-lived `token` in Setup; bridges other HA-supported devices. |
+| `custom:<id>` | Any simple HTTP(S) status/control API | Declarative JSON profile in `/data/ps5vol/outputs/<id>.json`; supports JSON/regex status, float `scale`, `mode: "relative"` keypress commands and `{target_ratio}` placeholders. See [`profiles/README.md`](profiles/README.md). |
 
-Set the active output with `output=...` in `config.ini` or on the settings page.
+Set the active output with `output=...` in `config.ini` or on the settings page. Built-in outputs that need a token, PSK, username/password or pairing show a **Setup** button in the Outputs card; credentials are stored only on the PS5 in `/data/ps5vol/output-credentials.json` (mode `0600`) and the API never returns the stored values. See [`profiles/README.md`](profiles/README.md) and `profiles/examples/` for Kodi, VLC, Home Assistant and Roku TV profile examples.
 
 ## Quick start
 
@@ -113,8 +128,8 @@ http://<PS5-IP>:8085/
 The page shows:
 
 - whether the selected output is reachable, its current volume (0–100) and mute state, and how recently it synced;
-- **Output device** selector (built-in WiiM/Linkplay, Yamaha MusicCast, Sonos, or a user-defined custom HTTP profile), plus an **Outputs** section to create, test, edit and delete custom HTTP profiles without rebuilding the payload;
-- **Amplifier / device IP address** and **WiiM connection protocol** (`HTTPS` default, or `HTTP` for some other Linkplay devices, for the built-in WiiM output), with **Discover devices on LAN** (SSDP/UPnP discovery that lists matching WiiM/Linkplay, MusicCast, Sonos and custom-profile devices with name, model, IP and matched outputs; click a result to fill the IP and select the matching output) and **Test connection** (saves the current settings, then reports whether the selected output answers);
+- **Output device** selector (built-in WiiM/Linkplay, Yamaha MusicCast, Sonos, BluOS, Denon/Marantz, HEOS, Onkyo/Pioneer, Roku TV, Sony Bravia, Philips, generic UPnP, Vizio, Panasonic, LG webOS, Samsung Tizen, Google Cast/Android TV, Home Assistant, or a user-defined custom HTTP profile), plus an **Outputs** section to create, test, edit and delete custom HTTP profiles, save per-output credentials/PSKs and run TV pairing without rebuilding the payload;
+- **Amplifier / device IP address** and **WiiM connection protocol** (`HTTPS` default, or `HTTP` for some other Linkplay devices, for the built-in WiiM output), with **Discover devices on LAN** (SSDP/UPnP discovery that lists devices matching built-in rules or custom-profile `discovery` rules with name, model, IP and matched outputs; click a result to fill the IP and select the matching output) and **Test connection** (saves the current settings, then reports whether the selected output answers);
 - **volume step (1–20)**;
 - **Volume modifier** press-to-bind: click the field, press a button or chord on the DualSense, release to confirm; the page shows what is currently held and then the captured combination;
 - **Volume axis** dropdown;
@@ -146,15 +161,14 @@ flowchart LR
   DS["🎮 DualSense"] --> W["SceShellUI watcher<br/>vol_shellui.elf"]
   W -->|"UDP loopback<br/>events + raw capture"| H["Host<br/>volbridge.elf"]
   H --> O{"Output registry"}
-  O --> WIIM["WiiM / Linkplay"]
-  O --> MC["Yamaha MusicCast"]
-  O --> SO["Sonos"]
-  O --> CP["Custom HTTP profile<br/>/data/ps5vol/outputs/*.json"]
-  WIIM --> AMP["Amplifier / speakers"]
-  MC --> AMP
-  SO --> AMP
-  CP --> AMP
+  O --> AMP["Amps & receivers<br/>WiiM/Linkplay · MusicCast · Sonos · BluOS<br/>Denon/Marantz · HEOS · Onkyo/Pioneer · UPnP"]
+  O --> TVDEV["TVs & boxes<br/>Roku TV · Bravia · Philips · Vizio · Panasonic<br/>LG webOS · Samsung Tizen · Google Cast"]
+  O --> CP["Custom HTTP profiles<br/>/data/ps5vol/outputs/*.json"]
+  O --> HA["Home Assistant REST"]
   AMP -->|"eARC / CEC"| TV["📺 TV volume overlay"]
+  TVDEV --> TV
+  CP --> TV
+  HA --> TV
   H <--> WEB["Settings page<br/>http://PS5-IP:8085/"]
   H --> TILE["Media tab tile<br/>VOLB00001"]
 ```
@@ -176,7 +190,7 @@ volbridge.elf host  ──HTTP(S)──►  selected output backend (WiiM/Linkpl
 - **Host:** reads `/data/ps5vol/config.ini`, listens for watcher events on loopback, syncs the selected output's current volume/mute state every second and sends the backend-specific volume/mute commands. Built-in WiiM/Linkplay uses `setPlayerCmd:vol:<n>` / `setPlayerCmd:mute:<n>`; custom profiles run their declarative HTTP templates. The shared `libSceHttp` transport accepts self-signed HTTPS certificates, supports `http` or `https` for the WiiM output via `wiim_scheme`, uses 2 s resolve/connect/send/receive timeouts, tracks the last event/error for Diagnostics, and automatically reopens/reconnects after an error, outage or endpoint change.
 - **Settings server:** a small HTTP server inside the same host process listens on TCP 8085, serves the embedded settings page, returns a live status snapshot from the worker plus watcher/tile status and diagnostics, exposes version/log tails, runs SSDP discovery on request, handles the quick volume test endpoint, and serializes atomically-written config changes (preserving unknown keys/comments) before requesting a live reload.
 - **Discovery:** `GET /api/discover` sends SSDP `M-SEARCH` requests for UPnP MediaRenderer devices on UDP 239.255.255.250:1900, fetches each responder's `description.xml` over plain HTTP (bounded total time, LAN IPv4 only), and matches devices against built-in output rules (WiiM/Linkplay, Yamaha MusicCast, Sonos) plus custom profile `discovery` rules (case-insensitive substrings, AND across configured manufacturer/model/name categories, OR within each list). Each result includes IP, name, model, manufacturer, UUID, model/serial/device-type metadata and a `matches` array with matching output IDs/names; unmatched devices are omitted. Discovery is serialized, cached for 4 seconds, and invalidated when output profiles reload. It uses separate short-lived sockets from the worker's HTTP(S) path.
-- **Outputs API:** `GET /api/outputs` lists built-in and custom outputs plus the active ID; `GET /api/outputs/{id}` returns a custom profile's descriptor and raw JSON; `POST /api/outputs/test` probes a profile against an IP (status sync only, no changes); `POST /api/outputs/{id}` validates and atomically saves a custom profile JSON body and reloads the registry; `DELETE /api/outputs/{id}` deletes an inactive custom profile. `{id}` accepts `custom:<profile-id>` or a bare profile ID for custom outputs. Deletion returns HTTP 409 while that output is active. All routes follow the same PIN and same-origin checks as the rest of `/api/*`.
+- **Outputs API:** `GET /api/outputs` lists built-in and custom outputs plus the active ID (with `credential_keys`, `supports_pairing` and `auth_set`); `GET /api/outputs/{id}` returns a custom profile's descriptor/raw JSON (built-ins return `raw: null`); `POST /api/outputs/test` probes a custom profile against an IP (status sync only, no changes); `POST /api/outputs/{id}` validates and atomically saves a custom profile JSON body and reloads the registry; `DELETE /api/outputs/{id}` deletes an inactive custom profile. Built-in credentials use `POST /api/outputs/{id}/auth` (merge fields; empty string removes) and `DELETE /api/outputs/{id}/auth`; TV pairing uses `POST /api/outputs/{id}/pair` with `{ip, pin}` (omitting/empty `pin` can return `{need_pin:true}` for TVs that show a PIN, then retry with the PIN). `{id}` accepts any registered built-in ID, `custom:<profile-id>` or a bare profile ID for custom outputs. Deletion returns HTTP 409 while that output is active. Credential values are stored in `/data/ps5vol/output-credentials.json` (mode `0600`) and are never returned by the API. All routes follow the same PIN and same-origin checks as the rest of `/api/*`.
 - **Connection test:** the settings page's **Test connection** button saves the current form values (same validation as Save & apply), then polls the worker snapshot for up to six seconds until the configured IP reports a live output sync (also matching the WiiM HTTP/HTTPS scheme for the built-in WiiM output), or reports that it did not answer.
 - **Media-tab shortcut:** the host registers a small app tile (`VOLB00001`, title "PS5 Volume Bridge") whose `deeplinkUri` opens `http://127.0.0.1:8085/` in the PS5 browser. It stages the tile files under `/data/ps5vol/tile/VOLB00001/`, bind-mounts them at `/system_ex/app/VOLB00001`, and registers the title through Sony's `libSceAppInstUtil` (the same approach used by ps5upload's web UI tile). The nullfs bind is re-established automatically on later boots. Tile status checks both the marker file and the staged title artifacts, so removing the tile on the home screen is detected and the next payload start registers it again.
 - **Ready toast:** the host poll loop sends one PS5 notification (`[PS5 Volume Bridge] Ready - volume controls are active.`) when both conditions are true: the watcher marker matches the live `SceShellUI` PID, and the active output worker reports a live synced connection. It does not wait for the tile registration, and it will not claim readiness if the selected output is still unreachable.
@@ -313,7 +327,7 @@ control_axis=right_y
 
 - **`wiim_ip`** (required) — IPv4 address of the amplifier/device for the selected output (the historical key name is kept for compatibility). There is no built-in default. If it is missing or invalid, the host logs an error and re-reads the file every two seconds until a valid address appears.
 - **`wiim_scheme`** (optional, default `https`) — `https` or `http`, used only by the built-in `wiim` output. The tested WiiM Amp Pro answers only over HTTPS; `http` is available for other Linkplay devices that expose plain HTTP on port 80. Custom profiles use their profile's `base.scheme`; MusicCast/Sonos use their own defaults.
-- **`output`** (optional, default `wiim`) — active output backend. Built-ins are `wiim` (WiiM/Linkplay HTTP API over HTTPS/HTTP), `musiccast` (Yamaha MusicCast YXC HTTP/JSON API) and `sonos` (local UPnP RenderingControl SOAP on port 1400); use `custom:<profile-id>` for a JSON profile in `/data/ps5vol/outputs/<profile-id>.json`. Custom profiles are managed from the settings page; see [`profiles/README.md`](profiles/README.md). Custom outputs use their profile's `base.scheme`; `wiim_scheme` applies only to the built-in WiiM output. MusicCast and Sonos use their own default HTTP schemes/ports unless `port` is supplied in `OutputConfig`.
+- **`output`** (optional, default `wiim`) — active output backend. Built-ins are `wiim`, `musiccast`, `sonos`, `bluos`, `denon`, `heos`, `onkyo`, `roku_tv`, `bravia`, `philips_js`, `upnp`, `vizio`, `panasonic`, `lg_webos`, `samsung`, `cast` and `homeassistant` (see [Outputs at a glance](#outputs-at-a-glance)); use `custom:<profile-id>` for a JSON profile in `/data/ps5vol/outputs/<profile-id>.json`. Custom profiles are managed from the settings page; see [`profiles/README.md`](profiles/README.md). Custom outputs use their profile's `base.scheme`; `wiim_scheme` applies only to the built-in WiiM output. Other built-ins use their own default schemes/ports. Per-output credentials and pairing tokens are stored separately in `/data/ps5vol/output-credentials.json` (mode `0600`) via the settings page's **Setup** panel.
 - **`volume_step`** (optional, default `1`) — integer from 1 to 20. `step` is accepted as an alias.
 - **`control_modifier`** (optional, default `r3`) — 1–4 button ids joined with `+`, held while moving the volume axis. Double-tapping this modifier with the axis centred toggles mute. Legacy single-button aliases `l1_r1`, `l1r1` and `touch_pad` are accepted.
 - **`control_axis`** (optional, default `right_y`) — vertical control read while the modifier is held: right stick, left stick, or D-pad up/down. `right`, `left` and `d-pad` aliases are accepted.
@@ -343,7 +357,7 @@ out/vol_shellui.elf    watcher, also embedded inside volbridge.elf
 
 Only `out/volbridge.elf` needs to be copied to the PS5.
 
-**Host tests:** `./test.sh` generates the embedded web header and runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `pin_hash_util_test`, `config_util_test`, `discover_util_test`, `home_tile_plan_test`, `json_util_test`, `pending_send_test`, `output_registry_test`, `profile_parser_test`), socket-level discovery HTTP tests, custom-profile HTTP tests, built-in MusicCast/Sonos HTTP tests, the host compiled `settings_server` HTTP integration test (including startup PIN migration), compile-checks watcher controls and discovery helpers, checks the real `web/` JavaScript/CSS assets with Node, and runs the mock-engine installer tests (`tests/integration/install_test.py`, including release checksum and purge paths). Requirements: `g++`, `python3`, and `node`.
+**Host tests:** `./test.sh` generates the embedded web header and runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `pin_hash_util_test`, `config_util_test`, `discover_util_test`, `home_tile_plan_test`, `json_util_test`, `pending_send_test`, `output_registry_test`, `profile_parser_test`, `output_credentials_test`), socket-level discovery HTTP tests, custom-profile and profile-upgrade HTTP tests, built-in MusicCast/Sonos HTTP tests, mock HTTP/TCP/WebSocket/Cast tests for BluOS, Denon, HEOS, Onkyo, Roku TV, Bravia, Philips, UPnP, Vizio, Panasonic, LG webOS, Samsung Tizen and Home Assistant, the host compiled `settings_server` HTTP integration test (including startup PIN migration, output API CRUD and credentials/pairing), compile-checks watcher controls and discovery helpers, checks the real `web/` JavaScript/CSS assets with Node, and runs the mock-engine installer tests (`tests/integration/install_test.py`, including release checksum and purge paths). Requirements: `g++`, `python3`, and `node`.
 
 **CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `host/version.hpp` matches the tag (for example tag `v2.1.0` must have `kVersion = "2.1.0"`) and that `CHANGELOG.md` has an entry for the tag. It runs `clang-format --dry-run --Werror` on all first-party C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). The release title and body come from the matching `CHANGELOG.md` section (see [`RELEASE_NOTES_TEMPLATE.md`](RELEASE_NOTES_TEMPLATE.md)). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
 
@@ -366,7 +380,7 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 ### Source layout
 
 - `common/` — shared pure helpers/headers: `button_table.hpp`, `settings_util.hpp`, `config_util.hpp`, `pin_hash_util.hpp`, `raw_capture_util.hpp`, `loopback_protocol.hpp`, `json_util.hpp`, `discovery_util.hpp`.
-- `host/` — host payload modules: `main.cpp` (lifecycle/injection/ready toast), `runtime_status.*`, `config_store.*`, `wiim_client.*`, `ps5_net.*`, `net_bridge.*`, `discover.*`, `home_tile.*`, `settings_server.*` + `default_backend.cpp`, `version.hpp`, embedded icon/ELF sources; `host/outputs/` holds the output backend interface, registry, built-in WiiM/Linkplay, MusicCast and Sonos adapters, and the custom HTTP profile engine.
+- `host/` — host payload modules: `main.cpp` (lifecycle/injection/ready toast), `runtime_status.*`, `config_store.*`, `output_credentials.*`, `wiim_client.*`, `ps5_net.*`, `net_bridge.*`, `discover.*`, `home_tile.*`, `settings_server.*` + `default_backend.cpp`, `version.hpp`, embedded icon/ELF sources; `host/outputs/` holds the output backend interface, registry, shared HTTP/TCP/WebSocket/TLS/Cast helpers, 17 built-in adapters and the custom HTTP profile engine.
 - `profiles/` — custom output profile schema documentation and `profiles/examples/` JSON profiles.
 - `watcher/` — ShellUI hook (`main.cpp`), `controls.*` config polling cache, `pending_send.hpp` bounded pending UDP queues, `vol_watcher.hpp` pure R3/stick gesture logic.
 - `web/` — `index.html`, `app.css`, `app.js` source assets; `tools/embed_assets.py` generates the embedded C++ page header at build/test time.
@@ -446,7 +460,7 @@ ps5vol-ui: watcher online pid=... port=39032
 
 ## Limitations
 
-- Tested only on PS5 system software 13.60 and a WiiM Amp Pro on the firmware noted above. Other firmware versions and WiiM/Linkplay models are untested. The built-in MusicCast and Sonos adapters are covered by host mock-server tests but have not yet been verified on real hardware.
+- Tested only on PS5 system software 13.60 and a WiiM Amp Pro on the firmware noted above. Other firmware versions and WiiM/Linkplay models are untested. The additional built-in adapters (MusicCast, Sonos, BluOS, Denon/Marantz, HEOS, Onkyo/Pioneer, Roku TV, Bravia, Philips, UPnP, Vizio, Panasonic, LG webOS, Samsung Tizen, Google Cast, Home Assistant) are covered by host mock-server/protocol tests but have not yet been verified on real hardware. In particular, PS5 `wss://` and Cast TLS paths use the raw `SceSsl` transport and need console/hardware reports; Roku TV relative keys require “Control by mobile apps”, and Cast volume requires the device’s volume control to be set to Cast/HDMI-CEC as appropriate.
 - The watcher relies on Mono/ShellUI internals and `GamePad.GetData`, which can change between system software versions.
 - Local HTTPS devices (WiiM and custom HTTPS profiles) use self-signed certificates, so the host accepts any certificate for the configured IP. This is intended for a trusted local LAN only. Do not expose the PS5 or your audio devices to an untrusted network.
 - Input pass-through is intentional: the game still sees R3 and right-stick movement. Fully suppressing the gesture would require a more invasive input hook.

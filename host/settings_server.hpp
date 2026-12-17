@@ -9,6 +9,7 @@
 #include "outputs/profile.hpp"
 #include "runtime_status.hpp"
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,14 @@ struct OutputProbeResult {
   int volume = -1;
   int mute = -1;
   std::string error;
+};
+
+struct OutputPairResult {
+  bool ok = false;
+  bool need_pin = false;
+  std::string message;
+  std::string error;
+  std::map<std::string, std::string> credentials;
 };
 
 /* Host services used by the settings HTTP server. Keeping these behind an
@@ -40,6 +49,9 @@ public:
   virtual void reload_outputs() = 0;
   virtual OutputProbeResult probe_output(const OutputProfile &profile,
                                          const OutputConfig &cfg) = 0;
+  virtual OutputPairResult pair_output(const std::string &id,
+                                       const std::string &ip,
+                                       const std::string &pin) = 0;
 };
 
 /* Starts the settings HTTP server on kSettingsPort using the supplied

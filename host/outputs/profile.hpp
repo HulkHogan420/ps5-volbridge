@@ -28,7 +28,8 @@ struct ProfileRequestStep {
 struct ProfileValueParser {
   enum class Kind { None, Json, Regex };
   Kind kind = Kind::None;
-  std::string expr; /* JSON path (dot notation) or POSIX ERE pattern */
+  std::string expr;   /* JSON path (dot notation) or POSIX ERE pattern */
+  double scale = 1.0; /* optional multiplier (e.g. 100 for 0..1 APIs) */
 };
 
 using ProfileDiscoveryRule = ps5vol::discover::DiscoveryRule;
@@ -46,6 +47,7 @@ struct OutputProfile {
   int volume_min = 0;
   int volume_max = 100;
   bool unmute_on_volume = true;
+  bool relative_volume = false; /* commands are relative keypress actions */
 
   ProfileRequestStep status;
   ProfileValueParser volume_parser;

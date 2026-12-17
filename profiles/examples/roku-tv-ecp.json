@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "id": "roku-tv-ecp",
+  "name": "Roku TV (ECP profile)",
+  "description": "Example Roku TV profile using HTTP ECP on port 8060. Enable Settings > System > Advanced system settings > Control by mobile apps; query/audio-device requires Roku OS 16.1+.",
+  "base": {
+    "scheme": "http",
+    "port": 8060
+  },
+  "volume": {
+    "min": 0,
+    "max": 100,
+    "unmute_on_volume": true,
+    "mode": "relative"
+  },
+  "status": {
+    "method": "GET",
+    "path": "/query/audio-device",
+    "volume": {
+      "type": "regex",
+      "pattern": "<global>.*?<muted>[^<]*</muted>.*?<volume>([0-9]+)</volume>"
+    },
+    "mute": {
+      "type": "regex",
+      "pattern": "<global>.*?<muted>(true|false)</muted>"
+    }
+  },
+  "commands": {
+    "volume_up": [
+      {
+        "method": "POST",
+        "path": "/keypress/VolumeUp"
+      }
+    ],
+    "volume_down": [
+      {
+        "method": "POST",
+        "path": "/keypress/VolumeDown"
+      }
+    ],
+    "mute_toggle": [
+      {
+        "method": "POST",
+        "path": "/keypress/VolumeMute"
+      }
+    ]
+  },
+  "discovery": {
+    "manufacturer": ["Roku"]
+  }
+}

@@ -24,6 +24,7 @@
 #include "json_util.hpp"
 #include "json_value.hpp"
 #include "net_bridge.hpp"
+#include "output_credentials.hpp"
 #include "outputs/output_config.hpp"
 #include "outputs/profile_store.hpp"
 #include "runtime_status.hpp"
@@ -171,15 +172,19 @@ void respond_error_detail(int fd, int code, const std::string &message) {
 
 using ps5vol::canonical_modifier;
 using ps5vol::modifier_conflicts_with_axis;
+using ps5vol::host::clear_output_options;
 using ps5vol::host::delete_output_profile;
 using ps5vol::host::find_output_profile_file;
+using ps5vol::host::load_output_options;
 using ps5vol::host::output_profiles_dir;
 using ps5vol::host::OutputConfig;
 using ps5vol::host::OutputDescriptor;
+using ps5vol::host::OutputPairResult;
 using ps5vol::host::OutputProbeResult;
 using ps5vol::host::OutputProfile;
 using ps5vol::host::parse_output_profile_json;
 using ps5vol::host::read_output_profile_raw;
+using ps5vol::host::save_output_options;
 using ps5vol::host::save_output_profile;
 using ps5vol::host::valid_output_profile_id;
 using ps5vol::web::ConfigReadStatus;
@@ -331,7 +336,7 @@ std::string build_page() {
     buttons += item;
   }
   buttons += "]";
-  std::string page(ps5vol::generated::kPageTemplate);
+  std::string page = ps5vol::generated::page_template();
   const std::string marker = "__BUTTONS__";
   const size_t pos = page.find(marker);
   if (pos != std::string::npos) page.replace(pos, marker.size(), buttons);
@@ -340,19 +345,6 @@ std::string build_page() {
 
 std::string effective_output_id(const ConfigValues &cfg) {
   return cfg.output.empty() ? std::string("wiim") : cfg.output;
-}
-
-/* Accepts `custom:<profile-id>`, `<profile-id>` (normalized to custom:) or
- * the built-in `wiim` ID from an API route suffix. */
-std::string output_route_id(std::string raw) {
-  raw = url_decode(raw);
-  if (raw == "wiim") return raw;
-  if (raw.rfind("custom:", 0) == 0) {
-    const std::string profile_id = raw.substr(7);
-    return valid_output_profile_id(profile_id) ? raw : std::string();
-  }
-  if (valid_output_profile_id(raw)) return "custom:" + raw;
-  return std::string();
 }
 
 bool find_output_descriptor(const std::string &id, OutputDescriptor &out) {
@@ -366,18 +358,51 @@ bool find_output_descriptor(const std::string &id, OutputDescriptor &out) {
   return false;
 }
 
+/* Accepts `custom:<profile-id>`, `<profile-id>` (normalized to custom:) or
+ * any registered built-in output ID from an API route suffix. */
+std::string output_route_id(std::string raw) {
+  raw = url_decode(raw);
+  if (raw.rfind("custom:", 0) == 0) {
+    const std::string profile_id = raw.substr(7);
+    return valid_output_profile_id(profile_id) ? raw : std::string();
+  }
+  if (valid_output_profile_id(raw)) {
+    OutputDescriptor desc;
+    if (find_output_descriptor(raw, desc) && desc.builtin) return raw;
+    return "custom:" + raw;
+  }
+  return std::string();
+}
+
 void append_output_descriptor_json(std::string &json,
                                    const OutputDescriptor &desc) {
-  json += "{\"id\":\"" + ps5vol::json_escape(desc.id) + "\",\"name\":\"" +
-          ps5vol::json_escape(desc.display_name) +
-          "\",\"builtin\":" + (desc.builtin ? "true" : "false") +
-          ",\"supports_mute\":" +
-          (desc.capabilities.supports_mute ? "true" : "false") +
-          ",\"supports_discovery\":" +
-          (desc.capabilities.supports_discovery ? "true" : "false") +
-          ",\"volume_min\":" + std::to_string(desc.capabilities.volume_min) +
-          ",\"volume_max\":" + std::to_string(desc.capabilities.volume_max) +
-          "}";
+  json +=
+      "{\"id\":\"" + ps5vol::json_escape(desc.id) + "\",\"name\":\"" +
+      ps5vol::json_escape(desc.display_name) +
+      "\",\"builtin\":" + (desc.builtin ? "true" : "false") +
+      ",\"supports_mute\":" +
+      (desc.capabilities.supports_mute ? "true" : "false") +
+      ",\"supports_discovery\":" +
+      (desc.capabilities.supports_discovery ? "true" : "false") +
+      ",\"volume_min\":" + std::to_string(desc.capabilities.volume_min) +
+      ",\"volume_max\":" + std::to_string(desc.capabilities.volume_max) +
+      ",\"supports_pairing\":" + (desc.supports_pairing ? "true" : "false") +
+      ",\"credential_keys\":[";
+  for (size_t i = 0; i < desc.credential_keys.size(); ++i) {
+    if (i > 0) json += ",";
+    json += "\"" + ps5vol::json_escape(desc.credential_keys[i]) + "\"";
+  }
+  json += "],\"auth_set\":[";
+  std::map<std::string, std::string> options;
+  (void)load_output_options(desc.id, options);
+  bool first = true;
+  for (const auto &entry : options) {
+    if (entry.second.empty()) continue;
+    if (!first) json += ",";
+    first = false;
+    json += "\"" + ps5vol::json_escape(entry.first) + "\"";
+  }
+  json += "]}";
 }
 
 void respond_outputs(int fd, const ConfigValues &cfg) {
@@ -563,6 +588,131 @@ void handle_delete_output(int fd, const ConfigValues &cfg,
   g_backend->reload_outputs();
   g_backend->request_reload();
   respond_json(fd, 200, "{\"ok\":true}");
+}
+
+bool split_output_action(const std::string &raw, std::string &id_raw,
+                         std::string &action) {
+  const size_t slash = raw.rfind('/');
+  if (slash == std::string::npos || slash == 0) return false;
+  action = raw.substr(slash + 1);
+  if (action != "auth" && action != "pair") return false;
+  id_raw = raw.substr(0, slash);
+  return true;
+}
+
+void handle_post_output_auth(int fd, const std::string &raw_id,
+                             const std::string &body) {
+  const std::string id = output_route_id(raw_id);
+  OutputDescriptor desc;
+  if (id.empty() || !find_output_descriptor(id, desc)) {
+    respond_error(fd, 404, "output not found");
+    return;
+  }
+  ps5vol::json::Value root;
+  std::string error;
+  if (!ps5vol::json::parse(body, root, &error) || !root.is_object()) {
+    respond_error_detail(fd, 400, error.empty() ? "invalid JSON body" : error);
+    return;
+  }
+  std::map<std::string, std::string> options;
+  (void)load_output_options(id, options);
+  for (const auto &entry : root.object) {
+    if (!entry.second.is_string()) {
+      respond_error_detail(fd, 400, "credential values must be strings");
+      return;
+    }
+    if (entry.second.string_value.empty())
+      options.erase(entry.first);
+    else
+      options[entry.first] = entry.second.string_value;
+  }
+  if (!save_output_options(id, options, error)) {
+    respond_error_detail(fd, 400, error);
+    return;
+  }
+  g_backend->request_reload();
+  respond_json(fd, 200, "{\"ok\":true}");
+}
+
+void handle_delete_output_auth(int fd, const std::string &raw_id) {
+  const std::string id = output_route_id(raw_id);
+  OutputDescriptor desc;
+  if (id.empty() || !find_output_descriptor(id, desc)) {
+    respond_error(fd, 404, "output not found");
+    return;
+  }
+  std::string error;
+  if (!clear_output_options(id, error)) {
+    respond_error_detail(fd, 500, error);
+    return;
+  }
+  g_backend->request_reload();
+  respond_json(fd, 200, "{\"ok\":true}");
+}
+
+void handle_post_output_pair(int fd, const std::string &raw_id,
+                             const std::string &body) {
+  const std::string id = output_route_id(raw_id);
+  OutputDescriptor desc;
+  if (id.empty() || !find_output_descriptor(id, desc)) {
+    respond_error(fd, 404, "output not found");
+    return;
+  }
+  if (!desc.supports_pairing) {
+    respond_error_detail(fd, 400, "pairing is not supported by this output");
+    return;
+  }
+  ps5vol::json::Value root;
+  std::string error;
+  if (!ps5vol::json::parse(body, root, &error) || !root.is_object()) {
+    respond_error_detail(fd, 400, error.empty() ? "invalid JSON body" : error);
+    return;
+  }
+  const ps5vol::json::Value *ip_v = root.find("ip");
+  if (!ip_v || !ip_v->is_string() || !valid_unicast_ipv4(ip_v->string_value)) {
+    respond_error_detail(fd, 400, "ip must be a valid unicast IPv4 address");
+    return;
+  }
+  std::string pin;
+  if (const ps5vol::json::Value *pin_v = root.find("pin")) {
+    if (!pin_v->is_string()) {
+      respond_error_detail(fd, 400, "pin must be a string");
+      return;
+    }
+    pin = pin_v->string_value;
+  }
+  const OutputPairResult result =
+      g_backend->pair_output(id, ip_v->string_value, pin);
+  if (result.need_pin) {
+    const std::string json =
+        "{\"ok\":true,\"need_pin\":true,\"message\":\"" +
+        ps5vol::json_escape(result.message.empty() ? result.error
+                                                   : result.message) +
+        "\"}";
+    respond(fd, 200, "application/json; charset=utf-8", json.data(),
+            json.size());
+    return;
+  }
+  if (!result.ok) {
+    respond_error_detail(
+        fd, 502, result.error.empty() ? "pairing failed" : result.error);
+    return;
+  }
+  std::map<std::string, std::string> options;
+  (void)load_output_options(id, options);
+  for (const auto &entry : result.credentials) {
+    if (!entry.second.empty()) options[entry.first] = entry.second;
+  }
+  if (!save_output_options(id, options, error)) {
+    respond_error_detail(fd, 500, error);
+    return;
+  }
+  g_backend->request_reload();
+  const std::string json =
+      "{\"ok\":true,\"need_pin\":false,\"message\":\"" +
+      ps5vol::json_escape(result.message.empty() ? "paired" : result.message) +
+      "\"}";
+  respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
 }
 
 void handle_post_config(int fd, const std::string &body) {
@@ -1008,7 +1158,16 @@ void handle_connection(int fd) {
     } else if (strcmp(target, "/api/outputs/test") == 0) {
       handle_post_output_test(fd, body);
     } else if (strncmp(target, "/api/outputs/", 13) == 0) {
-      handle_post_output_save(fd, target + 13, body);
+      const std::string rest = target + 13;
+      std::string id_raw, action;
+      if (split_output_action(rest, id_raw, action)) {
+        if (action == "auth")
+          handle_post_output_auth(fd, id_raw, body);
+        else
+          handle_post_output_pair(fd, id_raw, body);
+      } else {
+        handle_post_output_save(fd, rest, body);
+      }
     } else {
       respond_error(fd, 404, "not found");
     }
@@ -1016,7 +1175,12 @@ void handle_connection(int fd) {
   }
   if (strcmp(method, "DELETE") == 0) {
     if (strncmp(target, "/api/outputs/", 13) == 0) {
-      handle_delete_output(fd, api_cfg, target + 13);
+      const std::string rest = target + 13;
+      std::string id_raw, action;
+      if (split_output_action(rest, id_raw, action) && action == "auth")
+        handle_delete_output_auth(fd, id_raw);
+      else
+        handle_delete_output(fd, api_cfg, rest);
     } else {
       respond_error(fd, 404, "not found");
     }

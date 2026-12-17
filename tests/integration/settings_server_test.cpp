@@ -31,6 +31,7 @@
 namespace {
 
 using ps5vol::host::OutputDescriptor;
+using ps5vol::host::OutputPairResult;
 
 bool g_tile_on = true;
 bool g_tile_busy = false;
@@ -257,6 +258,14 @@ public:
     wiim.capabilities.supports_mute = true;
     wiim.capabilities.supports_discovery = true;
     g_outputs.push_back(wiim);
+    OutputDescriptor vizio;
+    vizio.id = "vizio";
+    vizio.display_name = "Vizio SmartCast";
+    vizio.builtin = true;
+    vizio.capabilities.supports_mute = true;
+    vizio.credential_keys = {"auth_token"};
+    vizio.supports_pairing = true;
+    g_outputs.push_back(vizio);
     std::vector<ps5vol::host::ProfileLoadError> errors;
     const auto profiles = ps5vol::host::load_output_profiles(
         ps5vol::host::output_profiles_dir(), errors);
@@ -281,6 +290,27 @@ public:
     result.ok = true;
     result.volume = profile.volume_min == 0 ? 42 : 7;
     result.mute = 1;
+    return result;
+  }
+  OutputPairResult pair_output(const std::string &id, const std::string &ip,
+                               const std::string &pin) override {
+    OutputPairResult result;
+    if (id != "vizio") {
+      result.error = "pairing is not supported by this output";
+      return result;
+    }
+    if (ip != "192.168.1.50") {
+      result.error = "unreachable";
+      return result;
+    }
+    if (pin.empty()) {
+      result.need_pin = true;
+      result.message = "enter TV PIN";
+      return result;
+    }
+    result.ok = true;
+    result.message = "paired";
+    result.credentials["auth_token"] = "token-from-tv";
     return result;
   }
 };
@@ -392,6 +422,8 @@ int main() {
   setenv("PS5VOL_CONFIG_PATH", cfg.c_str(), 1);
   const std::string outputs_dir = dir_path + "/outputs";
   setenv("PS5VOL_OUTPUTS_DIR", outputs_dir.c_str(), 1);
+  const std::string creds_path = dir_path + "/credentials.json";
+  setenv("PS5VOL_CREDENTIALS_PATH", creds_path.c_str(), 1);
   const std::string port_text = std::to_string(port);
   setenv("PS5VOL_SETTINGS_PORT", port_text.c_str(), 1);
   init_net_state();
@@ -733,6 +765,43 @@ int main() {
   assert(request(port, "GET", "/api/outputs/custom:test-amp").status == 404);
   r = request(port, "GET", "/api/outputs");
   assert(r.body.find("custom:test-amp") == std::string::npos);
+
+  // Built-in output credentials and pairing API.
+  r = request(port, "GET", "/api/outputs");
+  assert(r.body.find("\"id\":\"vizio\"") != std::string::npos);
+  assert(r.body.find("\"supports_pairing\":true") != std::string::npos);
+  assert(r.body.find("\"credential_keys\":[\"auth_token\"]") !=
+         std::string::npos);
+  r = request(port, "POST", "/api/outputs/vizio/auth",
+              "{\"auth_token\":\"secret-token\"}");
+  assert(r.status == 200);
+  struct stat cred_st {};
+  assert(stat(creds_path.c_str(), &cred_st) == 0);
+  assert((cred_st.st_mode & 0777) == 0600);
+  r = request(port, "GET", "/api/outputs");
+  assert(r.body.find("\"auth_set\":[\"auth_token\"]") != std::string::npos);
+  assert(r.body.find("secret-token") == std::string::npos);
+  assert(request(port, "DELETE", "/api/outputs/vizio/auth").status == 200);
+  r = request(port, "GET", "/api/outputs/vizio");
+  assert(r.status == 200 &&
+         r.body.find("\"auth_set\":[]") != std::string::npos);
+  r = request(port, "POST", "/api/outputs/vizio/pair",
+              "{\"ip\":\"192.168.1.50\",\"pin\":\"\"}");
+  assert(r.status == 200 &&
+         r.body.find("\"need_pin\":true") != std::string::npos);
+  r = request(port, "POST", "/api/outputs/vizio/pair",
+              "{\"ip\":\"192.168.1.50\",\"pin\":\"1234\"}");
+  assert(r.status == 200 &&
+         r.body.find("\"need_pin\":false") != std::string::npos);
+  r = request(port, "GET", "/api/outputs");
+  assert(r.body.find("\"auth_set\":[\"auth_token\"]") != std::string::npos);
+  assert(request(port, "POST", "/api/outputs/vizio/pair",
+                 "{\"ip\":\"bad\",\"pin\":\"1234\"}")
+             .status == 400);
+  assert(request(port, "POST", "/api/outputs/wiim/pair",
+                 "{\"ip\":\"192.168.1.50\"}")
+             .status == 400);
+  assert(request(port, "DELETE", "/api/outputs/vizio/auth").status == 200);
 
   // A legacy plaintext PIN still unlocks the page and is migrated to a salted
   // hash on the next config save.

@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "id": "vlc-http",
+  "name": "VLC (HTTP interface)",
+  "description": "VLC web interface (enable Lua HTTP on port 8080). VLC's status volume is 0-256; mute is not exposed separately.",
+  "base": {
+    "scheme": "http",
+    "port": 8080
+  },
+  "volume": {
+    "min": 0,
+    "max": 256,
+    "unmute_on_volume": true
+  },
+  "status": {
+    "method": "GET",
+    "path": "/requests/status.json",
+    "volume": {
+      "type": "json",
+      "path": "volume"
+    }
+  },
+  "commands": {
+    "volume_up": [
+      {
+        "method": "GET",
+        "path": "/requests/status.json?command=volume&val={target}"
+      }
+    ],
+    "volume_down": [
+      {
+        "method": "GET",
+        "path": "/requests/status.json?command=volume&val={target}"
+      }
+    ]
+  }
+}

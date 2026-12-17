@@ -100,8 +100,9 @@ bool get_optional_bool(const json::Value &obj, const char *key, bool &out,
 
 bool valid_placeholder_name(std::string_view name) {
   static const char *const kNames[] = {
-      "ip",     "scheme",      "port", "base_path", "volume", "volume_norm",
-      "target", "target_norm", "step", "delta",     "mute"};
+      "ip",          "scheme",       "port",   "base_path",   "volume",
+      "volume_norm", "volume_ratio", "target", "target_norm", "target_ratio",
+      "step",        "delta",        "mute"};
   for (const char *allowed : kNames)
     if (name == allowed) return true;
   return false;
@@ -231,12 +232,21 @@ bool parse_value_parser(const json::Value &obj, ProfileValueParser &out,
                         bool required, const char *context,
                         std::string &error) {
   out = ProfileValueParser{};
-  if (!check_keys(obj, {"type", "path", "pattern"}, context, error))
+  if (!check_keys(obj, {"type", "path", "pattern", "scale"}, context, error))
     return false;
   std::string type;
   if (!get_required_string(obj, "type", type, context, error)) return false;
+  if (const json::Value *scale_v = obj.find("scale")) {
+    double scale = 0.0;
+    if (!json::to_double(*scale_v, scale) || scale <= 0.0 || scale > 100000.0) {
+      error = std::string(context) + ": 'scale' must be a positive number";
+      return false;
+    }
+    out.scale = scale;
+  }
   if (type == "json") {
-    if (!check_keys(obj, {"type", "path"}, context, error)) return false;
+    if (!check_keys(obj, {"type", "path", "scale"}, context, error))
+      return false;
     out.kind = ProfileValueParser::Kind::Json;
     if (!get_required_string(obj, "path", out.expr, context, error))
       return false;
@@ -254,7 +264,8 @@ bool parse_value_parser(const json::Value &obj, ProfileValueParser &out,
       }
     }
   } else if (type == "regex") {
-    if (!check_keys(obj, {"type", "pattern"}, context, error)) return false;
+    if (!check_keys(obj, {"type", "pattern", "scale"}, context, error))
+      return false;
     out.kind = ProfileValueParser::Kind::Regex;
     if (!get_required_string(obj, "pattern", out.expr, context, error))
       return false;
@@ -408,7 +419,7 @@ bool parse_output_profile_json(const std::string &text, OutputProfile &out,
   }
 
   if (const json::Value *volume = root.find("volume")) {
-    if (!check_keys(*volume, {"min", "max", "unmute_on_volume"},
+    if (!check_keys(*volume, {"min", "max", "unmute_on_volume", "mode"},
                     "profile.volume", error))
       return false;
     if (!get_optional_int(*volume, "min", out.volume_min, "profile.volume",
@@ -425,6 +436,14 @@ bool parse_output_profile_json(const std::string &text, OutputProfile &out,
     if (!get_optional_bool(*volume, "unmute_on_volume", out.unmute_on_volume,
                            "profile.volume", error))
       return false;
+    if (const json::Value *mode = volume->find("mode")) {
+      if (!mode->is_string() || (mode->string_value != "absolute" &&
+                                 mode->string_value != "relative")) {
+        error = "profile.volume: mode must be 'absolute' or 'relative'";
+        return false;
+      }
+      out.relative_volume = mode->string_value == "relative";
+    }
   }
 
   const json::Value *status = root.find("status");

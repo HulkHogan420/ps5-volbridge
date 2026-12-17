@@ -69,6 +69,15 @@
   var outputTestBtn = document.getElementById('output_test_btn');
   var outputSaveBtn = document.getElementById('output_save_btn');
   var outputCancelBtn = document.getElementById('output_cancel_btn');
+  var outputSetup = document.getElementById('output_setup');
+  var outputSetupTitle = document.getElementById('output_setup_title');
+  var outputSetupFields = document.getElementById('output_setup_fields');
+  var outputPairPinLabel = document.getElementById('output_pair_pin_label');
+  var outputPairPinEl = document.getElementById('output_pair_pin');
+  var outputPairBtn = document.getElementById('output_pair_btn');
+  var outputSetupSaveBtn = document.getElementById('output_setup_save_btn');
+  var outputSetupCancelBtn = document.getElementById('output_setup_cancel_btn');
+  var outputSetupMsg = document.getElementById('output_setup_msg');
   var logsVisible = false;
   var sessionPin = '';
   var pinCardShown = false;
@@ -94,6 +103,8 @@
   var desiredOutput = 'wiim';
   var editingOutputId = '';
   var outputOpInFlight = false;
+  var setupOutputId = '';
+  var setupFieldInputs = [];
   var LEARN_HINT = 'Click the button, then press any controller button or chord (up to 4) and release to bind it.';
 
   function apiFetch(url, opts) {
@@ -169,6 +180,13 @@
       outputMsgEl.className = clsName;
   }
 
+  function setSetupMsg(text, cls) {
+    setText(outputSetupMsg, text || '');
+    var clsName = 'msg' + (cls ? ' ' + cls : '');
+    if (outputSetupMsg && outputSetupMsg.className !== clsName)
+      outputSetupMsg.className = clsName;
+  }
+
   function resetStatusCache() {
     lastStatusKey = '';
     lastStatusAge = '';
@@ -239,13 +257,16 @@
       return;
     }
     var age = (typeof j.age_ms === 'number' && j.age_ms >= 0) ? Math.round(j.age_ms / 1000) : '?';
+    var hasVolume = typeof j.volume === 'number' && j.volume >= 0;
     var mute = j.mute ? 'muted' : 'unmuted';
+    var volumeText = hasVolume ? ('Volume ' + j.volume + ' / 100') : 'Volume unavailable';
+    var muteText = hasVolume ? (' &middot; ' + mute) : '';
     var statusKey = savedIp + '|' + j.volume + '|' + mute;
     if (statusKey !== lastStatusKey) {
       lastStatusKey = statusKey;
       lastStatusAge = String(age);
       setHtml(statusEl, '<strong>Connected</strong> to ' + savedIp +
-        '<br><span>Volume ' + j.volume + ' / 100 &middot; ' + mute + ' &middot; synced <span id="sync_age">' + age + 's</span> ago</span>');
+        '<br><span>' + volumeText + muteText + ' &middot; synced <span id="sync_age">' + age + 's</span> ago</span>');
       statusAgeEl = document.getElementById('sync_age');
     } else if (String(age) !== lastStatusAge) {
       lastStatusAge = String(age);
@@ -257,6 +278,7 @@
     form.hidden = locked;
     diagnosticsCard.hidden = locked;
     if (outputsCard) outputsCard.hidden = locked;
+    if (outputSetup) outputSetup.hidden = locked;
     if (locked) {
       pinCard.hidden = false;
       statusEl.className = 'card status off';
@@ -399,6 +421,15 @@
           delBtn.addEventListener('click', function () { deleteOutputProfile(o.id); });
           row.appendChild(editBtn);
           row.appendChild(delBtn);
+        }
+        var keys = Array.isArray(o.credential_keys) ? o.credential_keys : [];
+        if (o.builtin && (keys.length || o.supports_pairing)) {
+          var setupBtn = document.createElement('button');
+          setupBtn.type = 'button';
+          setupBtn.className = 'secondary-btn';
+          setupBtn.textContent = 'Setup';
+          setupBtn.addEventListener('click', function () { openOutputSetup(o); });
+          row.appendChild(setupBtn);
         }
         outputsListEl.appendChild(row);
       })(outputs[i]);
@@ -793,6 +824,121 @@
     });
   }
 
+  function openOutputSetup(o) {
+    setupOutputId = o.id || '';
+    setupFieldInputs = [];
+    outputSetupFields.textContent = '';
+    var keys = Array.isArray(o.credential_keys) ? o.credential_keys : [];
+    var authSet = Array.isArray(o.auth_set) ? o.auth_set : [];
+    for (var i = 0; i < keys.length; i++) {
+      var key = keys[i];
+      var label = document.createElement('label');
+      label.textContent = key;
+      var input = document.createElement('input');
+      input.type = (key === 'entity_id' || key === 'pid' || key === 'username') ? 'text' : 'password';
+      input.id = 'output_setup_field_' + key;
+      input.maxLength = 1024;
+      input.autocomplete = 'off';
+      input.placeholder = authSet.indexOf(key) >= 0 ? 'Saved - leave blank to keep' : '';
+      outputSetupFields.appendChild(label);
+      outputSetupFields.appendChild(input);
+      setupFieldInputs.push({ key: key, el: input });
+    }
+    outputSetupTitle.textContent = o.name || o.id;
+    var pairing = !!o.supports_pairing;
+    outputPairBtn.hidden = !pairing;
+    outputPairPinLabel.hidden = !pairing;
+    outputPairPinEl.hidden = !pairing;
+    outputPairPinEl.value = '';
+    outputPairPinEl.placeholder = o.id === 'vizio'
+      ? 'Click Pair, then enter the TV PIN'
+      : 'Usually not needed; accept on the TV';
+    outputEditor.hidden = true;
+    setSetupMsg('');
+    outputSetup.hidden = false;
+  }
+
+  function closeOutputSetup() {
+    setupOutputId = '';
+    setupFieldInputs = [];
+    outputSetup.hidden = true;
+    setSetupMsg('');
+  }
+
+  function saveOutputSetup() {
+    if (!setupOutputId || outputOpInFlight) return;
+    var payload = {};
+    var count = 0;
+    for (var i = 0; i < setupFieldInputs.length; i++) {
+      var item = setupFieldInputs[i];
+      if (item.el.value !== '') {
+        payload[item.key] = item.el.value;
+        count++;
+      }
+    }
+    if (!count) {
+      setSetupMsg('Enter a value to save.', 'bad');
+      return;
+    }
+    outputOpInFlight = true;
+    outputSetupSaveBtn.disabled = true;
+    setSetupMsg('Saving credentials...', '');
+    apiFetch('/api/outputs/' + encodeURIComponent(setupOutputId) + '/auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }).then(function (r) {
+      if (!r.ok) return apiJsonError(r);
+      return r.json();
+    }).then(function () {
+      for (var i = 0; i < setupFieldInputs.length; i++)
+        setupFieldInputs[i].el.value = '';
+      setSetupMsg('Credentials saved.', 'good');
+      outputsLoaded = false;
+      loadOutputs(true);
+    }).catch(function (e) {
+      setSetupMsg('Could not save credentials: ' + e.message, 'bad');
+    }).finally(function () {
+      outputOpInFlight = false;
+      outputSetupSaveBtn.disabled = false;
+    });
+  }
+
+  function pairOutputSetup() {
+    if (!setupOutputId || outputOpInFlight) return;
+    var ip = ipEl.value.trim();
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
+      setSetupMsg('Enter the TV/device IPv4 address above first.', 'bad');
+      return;
+    }
+    outputOpInFlight = true;
+    outputPairBtn.disabled = true;
+    setSetupMsg('Pairing...', '');
+    apiFetch('/api/outputs/' + encodeURIComponent(setupOutputId) + '/pair', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ip: ip, pin: outputPairPinEl.value.trim() })
+    }).then(function (r) {
+      if (!r.ok) return apiJsonError(r);
+      return r.json();
+    }).then(function (j) {
+      if (j.need_pin) {
+        setSetupMsg(j.message || 'Enter the PIN shown on the TV, then click Pair again.', '');
+        outputPairPinEl.focus();
+        return;
+      }
+      outputPairPinEl.value = '';
+      setSetupMsg(j.message || 'Paired.', 'good');
+      outputsLoaded = false;
+      loadOutputs(true);
+    }).catch(function (e) {
+      setSetupMsg('Pairing failed: ' + e.message, 'bad');
+    }).finally(function () {
+      outputOpInFlight = false;
+      outputPairBtn.disabled = false;
+    });
+  }
+
   function load(forceFields) {
     if (loadInFlight) {
       if (forceFields) forceLoadPending = true;
@@ -1181,6 +1327,9 @@
   outputTestBtn.addEventListener('click', testOutputProfile);
   outputSaveBtn.addEventListener('click', saveOutputProfile);
   outputCancelBtn.addEventListener('click', closeOutputEditor);
+  outputSetupSaveBtn.addEventListener('click', saveOutputSetup);
+  outputSetupCancelBtn.addEventListener('click', closeOutputSetup);
+  outputPairBtn.addEventListener('click', pairOutputSetup);
   modBtn.addEventListener('click', startLearning);
   discoverBtn.addEventListener('click', discoverWiiM);
   testBtn.addEventListener('click', testConnection);

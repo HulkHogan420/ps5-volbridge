@@ -58,8 +58,9 @@ int main() {
   const std::vector<OutputProfile> examples =
       load_output_profiles("profiles/examples", load_errors);
   assert(load_errors.empty());
-  assert(examples.size() == 3);
+  assert(examples.size() == 7);
   bool saw_generic = false, saw_regex = false, saw_scaled = false;
+  bool saw_kodi = false, saw_vlc = false, saw_ha = false, saw_roku = false;
   for (const OutputProfile &profile : examples) {
     if (profile.id == "generic-http-amp") {
       saw_generic = true;
@@ -80,9 +81,52 @@ int main() {
       assert(profile.volume_up.size() == 2);
       assert(profile.volume_up[1].body == "{target}");
       assert(profile.status.headers.size() == 1);
+    } else if (profile.id == "kodi-jsonrpc") {
+      saw_kodi = true;
+      assert(profile.status.method == "POST");
+      assert(profile.volume_parser.expr == "result.volume");
+    } else if (profile.id == "vlc-http") {
+      saw_vlc = true;
+      assert(profile.volume_max == 256);
+      assert(!profile.has_mute_commands());
+    } else if (profile.id == "home-assistant-media-player") {
+      saw_ha = true;
+      assert(profile.volume_parser.scale == 100.0);
+      assert(profile.volume_up[0].body.find("{target_ratio}") !=
+             std::string::npos);
+    } else if (profile.id == "roku-tv-ecp") {
+      saw_roku = true;
+      assert(profile.relative_volume);
+      assert(profile.mute_toggle.size() == 1);
     }
   }
   assert(saw_generic && saw_regex && saw_scaled);
+  assert(saw_kodi && saw_vlc && saw_ha && saw_roku);
+
+  OutputProfile relative;
+  assert(
+      parse_profile("{\"schema\":1,\"id\":\"rel\",\"name\":\"Rel\","
+                    "\"volume\":{\"mode\":\"relative\"},"
+                    "\"status\":{\"path\":\"/s\",\"volume\":{\"type\":\"json\","
+                    "\"path\":\"v\",\"scale\":100}},"
+                    "\"commands\":{\"volume_up\":[{\"path\":\"/"
+                    "u\",\"body\":\"{target_ratio}\"}],"
+                    "\"volume_down\":[{\"path\":\"/d\"}]}}",
+                    relative, error));
+  assert(relative.relative_volume);
+  assert(relative.volume_parser.scale == 100.0);
+  expect_invalid("{\"schema\":1,\"id\":\"x\",\"name\":\"X\","
+                 "\"volume\":{\"mode\":\"weird\"},"
+                 "\"status\":{\"path\":\"/s\",\"volume\":{\"type\":\"json\","
+                 "\"path\":\"v\"}},\"commands\":{\"volume_up\":[{\"path\":"
+                 "\"/u\"}],\"volume_down\":[{\"path\":\"/d\"}]}}",
+                 "bad volume mode");
+  expect_invalid("{\"schema\":1,\"id\":\"x\",\"name\":\"X\","
+                 "\"status\":{\"path\":\"/s\",\"volume\":{\"type\":\"json\","
+                 "\"path\":\"v\",\"scale\":0}},"
+                 "\"commands\":{\"volume_up\":[{\"path\":\"/u\"}],"
+                 "\"volume_down\":[{\"path\":\"/d\"}]}}",
+                 "bad scale");
 
   expect_invalid("{\"schema\":2,\"id\":\"x\",\"name\":\"X\","
                  "\"status\":{\"path\":\"/s\",\"volume\":{\"type\":\"json\","

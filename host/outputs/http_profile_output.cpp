@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -98,6 +100,37 @@ bool parse_int_text(const std::string &text, int &out) {
     return false;
   out = static_cast<int>(value);
   return true;
+}
+
+bool parse_number_text(const std::string &text, double &out) {
+  size_t a = 0, b = text.size();
+  while (a < b && std::isspace(static_cast<unsigned char>(text[a])))
+    ++a;
+  while (b > a && std::isspace(static_cast<unsigned char>(text[b - 1])))
+    --b;
+  if (a >= b) return false;
+  const std::string clean = text.substr(a, b - a);
+  char *end = nullptr;
+  const double value = std::strtod(clean.c_str(), &end);
+  if (!end || *end != '\0' || !std::isfinite(value)) return false;
+  out = value;
+  return true;
+}
+
+int scaled_volume(double value, double scale) {
+  const double scaled = value * scale;
+  if (!std::isfinite(scaled)) return 0;
+  if (scaled <= -2147483648.0) return -2147483647 - 1;
+  if (scaled >= 2147483647.0) return 2147483647;
+  return static_cast<int>(std::llround(scaled));
+}
+
+std::string ratio_text(int norm) {
+  if (norm < 0) norm = 0;
+  if (norm > 100) norm = 100;
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "%.3f", static_cast<double>(norm) / 100.0);
+  return buf;
 }
 
 } // namespace
@@ -240,12 +273,20 @@ bool HttpProfileOutput::build_url(const std::string &path_template,
       value = std::to_string(ctx.volume_norm);
       return true;
     }
+    if (name == "volume_ratio") {
+      value = ratio_text(ctx.volume_norm);
+      return true;
+    }
     if (name == "target") {
       value = std::to_string(ctx.target_dev);
       return true;
     }
     if (name == "target_norm") {
       value = std::to_string(ctx.target_norm);
+      return true;
+    }
+    if (name == "target_ratio") {
+      value = ratio_text(ctx.target_norm);
       return true;
     }
     if (name == "step") {
@@ -308,12 +349,20 @@ bool HttpProfileOutput::run_step(const ProfileRequestStep &step,
       value = std::to_string(ctx.volume_norm);
       return true;
     }
+    if (name == "volume_ratio") {
+      value = ratio_text(ctx.volume_norm);
+      return true;
+    }
     if (name == "target") {
       value = std::to_string(ctx.target_dev);
       return true;
     }
     if (name == "target_norm") {
       value = std::to_string(ctx.target_norm);
+      return true;
+    }
+    if (name == "target_ratio") {
+      value = ratio_text(ctx.target_norm);
       return true;
     }
     if (name == "step") {
@@ -387,22 +436,25 @@ bool HttpProfileOutput::fetch_status(std::string &error) {
   };
 
   const auto read_volume = [&](int &out) -> bool {
+    double value = 0.0;
     if (profile_.volume_parser.kind == ProfileValueParser::Kind::Json) {
       if (!ensure_json()) return false;
       const json::Value *v = json::get_path(root, profile_.volume_parser.expr);
-      if (!v || !json::to_int(*v, out)) {
+      if (!v || !json::to_double(*v, value)) {
         error = "could not parse status volume";
         return false;
       }
+      out = scaled_volume(value, profile_.volume_parser.scale);
       return true;
     }
     std::string captured;
     if (!regex_capture(profile_.volume_parser.expr, resp.body, captured, error))
       return false;
-    if (!parse_int_text(captured, out)) {
+    if (!parse_number_text(captured, value)) {
       error = "could not parse status volume";
       return false;
     }
+    out = scaled_volume(value, profile_.volume_parser.scale);
     return true;
   };
 
@@ -489,12 +541,81 @@ bool HttpProfileOutput::send_mute(int target, int64_t now_ms) {
 
 void HttpProfileOutput::toggle_mute(int64_t now_ms) {
   if (!profile_.has_mute_commands()) return;
+  if (profile_.relative_volume && !profile_.mute_toggle.empty()) {
+    /* Relative devices often expose only a single mute-toggle key. */
+    TemplateContext ctx;
+    ctx.scheme =
+        config_.scheme.empty() ? profile_.default_scheme : config_.scheme;
+    ctx.ip = config_.ip;
+    ctx.port = config_.port > 0 ? config_.port : profile_.default_port;
+    ctx.base_path = basic_path();
+    ctx.step = config_.step;
+    ctx.volume_norm = volume_;
+    ctx.volume_dev = norm_to_device(volume_);
+    ctx.target_norm = volume_;
+    ctx.target_dev = ctx.volume_dev;
+    ctx.mute = mute_;
+    std::string error;
+    if (!run_steps(profile_.mute_toggle, ctx, error)) {
+      set_error(error);
+      return;
+    }
+    if (mute_ == 0)
+      mute_ = 1;
+    else if (mute_ == 1)
+      mute_ = 0;
+    last_sync_ms_ = monotonic_ms();
+    return;
+  }
   if (!ensure_synced(now_ms)) return;
   const int target = mute_ == 1 ? 0 : 1;
   if (!send_mute(target, now_ms)) return;
 }
 
 void HttpProfileOutput::send_volume_delta(int delta, int64_t now_ms) {
+  if (profile_.relative_volume) {
+    if (!synced_ || now_ms - last_sync_ms_ > kSyncMaxAgeMs) {
+      std::string sync_error;
+      if (fetch_status(sync_error)) {
+        synced_ = true;
+        last_sync_ms_ = monotonic_ms();
+      } else {
+        synced_ = false;
+        last_attempt_ms_ = monotonic_ms();
+      }
+    }
+    if (mute_ == 1 && profile_.unmute_on_volume) {
+      if (!send_mute(0, now_ms)) return;
+    }
+    const int target_norm =
+        volume_ >= 0 ? std::max(0, std::min(100, volume_ + delta)) : -1;
+    TemplateContext ctx;
+    ctx.scheme =
+        config_.scheme.empty() ? profile_.default_scheme : config_.scheme;
+    ctx.ip = config_.ip;
+    ctx.port = config_.port > 0 ? config_.port : profile_.default_port;
+    ctx.base_path = basic_path();
+    ctx.step = config_.step;
+    ctx.volume_norm = volume_;
+    ctx.volume_dev = norm_to_device(volume_);
+    ctx.target_norm = target_norm >= 0 ? target_norm : volume_;
+    ctx.target_dev = norm_to_device(ctx.target_norm);
+    ctx.delta = delta;
+    ctx.mute = mute_;
+    const std::vector<ProfileRequestStep> &steps =
+        delta > 0 ? profile_.volume_up : profile_.volume_down;
+    const int presses = std::max(1, std::min(20, delta < 0 ? -delta : delta));
+    std::string error;
+    for (int i = 0; i < presses; ++i) {
+      if (!run_steps(steps, ctx, error)) {
+        set_error(error);
+        return;
+      }
+    }
+    if (target_norm >= 0) volume_ = target_norm;
+    last_sync_ms_ = monotonic_ms();
+    return;
+  }
   if (!ensure_synced(now_ms)) return;
   if (volume_ < 0) {
     set_error("volume state is unknown");

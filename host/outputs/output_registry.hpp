@@ -22,6 +22,8 @@ struct OutputDescriptor {
   OutputCapabilities capabilities;
   bool builtin = true;
   std::vector<ps5vol::discover::DiscoveryRule> discovery_rules;
+  std::vector<std::string> credential_keys;
+  bool supports_pairing = false;
 };
 
 class OutputRegistry {
@@ -31,7 +33,9 @@ public:
   void register_output(
       const std::string &id, const std::string &display_name,
       const OutputCapabilities &capabilities, bool builtin, Factory factory,
-      const std::vector<ps5vol::discover::DiscoveryRule> &discovery_rules = {});
+      const std::vector<ps5vol::discover::DiscoveryRule> &discovery_rules = {},
+      const std::vector<std::string> &credential_keys = {},
+      bool supports_pairing = false);
   bool has(const std::string &id) const;
   std::unique_ptr<OutputBackend> create(const std::string &id) const;
   std::vector<OutputDescriptor> list() const;

@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <string>
 
 namespace ps5vol::host {
@@ -15,6 +16,13 @@ struct OutputConfig {
   int port = 0;          /* 0 = backend/default port */
   std::string base_path; /* optional, backend-specific */
   int step = 1;
+  std::map<std::string, std::string>
+      options; /* per-output credentials/settings */
+
+  std::string option(const char *key) const {
+    const auto it = options.find(key);
+    return it == options.end() ? std::string() : it->second;
+  }
 };
 
 struct OutputState {
@@ -64,6 +72,19 @@ public:
   virtual void mark_unsynced(int64_t now_ms) = 0;
 
   virtual OutputState state() const = 0;
+
+  /* Optional pairing flow for devices that issue a token/client-key after a
+   * local confirmation (TVs). On success fills credentials for storage. */
+  virtual bool pair(const std::string &pin,
+                    std::map<std::string, std::string> &credentials,
+                    std::string &error) {
+    (void)pin;
+    (void)credentials;
+    error = "pairing is not supported by this output";
+    return false;
+  }
+  virtual bool pair_needs_pin() const { return false; }
+  virtual bool pairing_supported() const { return false; }
 };
 
 } // namespace ps5vol::host
