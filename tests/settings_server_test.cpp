@@ -216,6 +216,8 @@ void net_bridge_get_raw_input(RawInputState *out) {
   out->completed_age_ms = 50;
 }
 
+void net_bridge_arm_raw_capture(void) {}
+
 bool net_bridge_send_event(char event) {
   g_last_event_sent = event;
   return true;
@@ -278,8 +280,13 @@ int main() {
   assert(r.status == 200);
   assert(r.body.find(std::string("\"version\":\"") + ps5vol::kVersion + "\"") !=
          std::string::npos);
+  assert(r.body.find("\"wiim_ip\":\"192.168.1.50\"") != std::string::npos);
   assert(r.body.find("\"wiim_scheme\":\"https\"") != std::string::npos);
+  assert(r.body.find("\"volume_step\":1") != std::string::npos);
+  assert(r.body.find("\"applied_wiim_ip\":\"192.168.1.50\"") !=
+         std::string::npos);
   assert(r.body.find("\"applied_wiim_scheme\":\"https\"") != std::string::npos);
+  assert(r.body.find("\"applied_volume_step\":1") != std::string::npos);
   assert(r.body.find("\"watcher_online\":true") != std::string::npos);
   assert(r.body.find("\"watcher_pid\":58") != std::string::npos);
   assert(r.body.find("\"tile_error\":\"failed: \\\"bad\\\"\"") !=
@@ -287,6 +294,22 @@ int main() {
   assert(r.body.find("\"last_event\":68") != std::string::npos);
   assert(r.body.find("\"last_error\":\"send getPlayerStatus rc=-1\"") !=
          std::string::npos);
+
+  // Configured values drive form fields even while the worker still reports
+  // the previous applied endpoint/step.
+  snprintf(g_state.wiim_ip, sizeof(g_state.wiim_ip), "192.168.1.99");
+  snprintf(g_state.wiim_scheme, sizeof(g_state.wiim_scheme), "http");
+  g_state.volume_step = 7;
+  r = request(port, "GET", "/api/config");
+  assert(r.status == 200);
+  assert(r.body.find("\"wiim_ip\":\"192.168.1.50\"") != std::string::npos);
+  assert(r.body.find("\"wiim_scheme\":\"https\"") != std::string::npos);
+  assert(r.body.find("\"volume_step\":1") != std::string::npos);
+  assert(r.body.find("\"applied_wiim_ip\":\"192.168.1.99\"") !=
+         std::string::npos);
+  assert(r.body.find("\"applied_wiim_scheme\":\"http\"") != std::string::npos);
+  assert(r.body.find("\"applied_volume_step\":7") != std::string::npos);
+  init_net_state();
 
   // Host and CSRF checks.
   assert(request(port, "GET", "/api/config", "", "evil.example").status == 403);
@@ -414,9 +437,10 @@ int main() {
   r = request(port, "GET", "/api/config");
   assert(r.status == 500);
   assert(r.body.find("config.ini is too large") != std::string::npos);
-  assert(request(port, "POST", "/api/config",
-                 "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5")
-             .status == 500);
+  r = request(port, "POST", "/api/config",
+              "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5");
+  assert(r.status == 500);
+  assert(r.body.find("config.ini is too large") != std::string::npos);
   assert(read_file(cfg).size() == ps5vol::web::kConfigMaxBytes + 10);
   write_file(cfg, saved_cfg);
 

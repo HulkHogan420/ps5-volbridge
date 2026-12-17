@@ -40,6 +40,10 @@ struct RawInputState {
 
 void net_bridge_get_raw_input(RawInputState *out);
 
+/* Arms the watcher's press-to-bind raw streaming for a short capture window.
+ * Called by /api/learn so ordinary gameplay buttons do not wake the worker. */
+void net_bridge_arm_raw_capture(void);
+
 /* Inject a watcher-style event ('U' down, 'D' up, 'M' mute) over loopback
  * for the settings page's quick volume test buttons. Returns false when the
  * datagram could not be sent. */

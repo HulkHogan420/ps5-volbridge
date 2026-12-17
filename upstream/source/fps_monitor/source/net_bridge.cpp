@@ -68,6 +68,9 @@ namespace {
 constexpr const char *kConfigPath = "/data/ps5vol/config.ini";
 constexpr uint16_t kEventPort = 39032;
 constexpr uint16_t kRawPort = 39033;
+constexpr uint16_t kRawControlPort = 39034;
+constexpr int64_t kRawCaptureIdleMs = 2500;
+constexpr int64_t kRawArmRefreshMs = 500;
 constexpr uint32_t kRawSupportedMask = ps5vol::kSupportedMask;
 constexpr int kDefaultVolumeStep = 1;
 constexpr int64_t kSyncIdleMs = 1000;
@@ -186,6 +189,43 @@ uint32_t g_raw_last_chord = 0;
 bool g_raw_active = false;
 uint64_t g_raw_completed_seq = 0;
 int64_t g_raw_completed_ms = 0;
+int64_t g_raw_last_learn_ms = 0;
+int64_t g_raw_last_arm_ms = 0;
+
+/* One persistent unconnected UDP sender for loopback API events/arm packets. */
+pthread_mutex_t g_send_mu = PTHREAD_MUTEX_INITIALIZER;
+int g_send_fd = -1;
+
+bool send_loopback_packet(uint16_t port, const void *data, size_t len) {
+  pthread_mutex_lock(&g_send_mu);
+  if (g_send_fd < 0) {
+    const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd >= 0) {
+      const int flags = fcntl(fd, F_GETFL, 0);
+      if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+      g_send_fd = fd;
+    }
+  }
+  bool ok = false;
+  if (g_send_fd >= 0) {
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ssize_t n;
+    do {
+      n = sendto(g_send_fd, data, len, 0, reinterpret_cast<sockaddr *>(&addr),
+                 sizeof(addr));
+    } while (n < 0 && errno == EINTR);
+    ok = n == static_cast<ssize_t>(len);
+    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+      close(g_send_fd);
+      g_send_fd = -1;
+    }
+  }
+  pthread_mutex_unlock(&g_send_mu);
+  return ok;
+}
 
 void update_raw_buttons(uint32_t mask, int64_t now) {
   mask &= kRawSupportedMask;
@@ -441,15 +481,20 @@ int parse_int_field(const char *json, const char *name, int fallback) {
   return atoi(p + strlen(key));
 }
 
-bool sync_status(int64_t now) {
+bool sync_status() {
   char body[1024];
   long ms = 0;
-  g_last_attempt_ms = now;
-  if (!do_get("getPlayerStatus", body, sizeof(body), &ms)) return false;
+  g_last_attempt_ms = monotonic_ms();
+  if (!do_get("getPlayerStatus", body, sizeof(body), &ms)) {
+    g_last_attempt_ms = monotonic_ms();
+    return false;
+  }
+  const int64_t completed_ms = monotonic_ms();
+  g_last_attempt_ms = completed_ms;
   const int vol = parse_int_field(body, "vol", -1);
   const int mute = parse_int_field(body, "mute", -1);
   if (vol < 0 || vol > 100 || (mute != 0 && mute != 1)) {
-    log_throttled(now, "unexpected getPlayerStatus: %.160s", body);
+    log_throttled(completed_ms, "unexpected getPlayerStatus: %.160s", body);
     set_last_error("unexpected getPlayerStatus: %.120s", body);
     return false;
   }
@@ -462,7 +507,7 @@ bool sync_status(int64_t now) {
   }
   g_vol = vol;
   g_mute = mute;
-  g_last_sync_ms = now;
+  g_last_sync_ms = completed_ms;
   g_synced = true;
   return true;
 }
@@ -501,7 +546,7 @@ void process_event(char event, int64_t now) {
     g_synced = false;
   }
   if (!g_synced || now - g_last_sync_ms > kSyncMaxAgeMs) {
-    if (!sync_status(now)) {
+    if (!sync_status()) {
       http_reset();
       g_synced = false;
       return;
@@ -514,7 +559,7 @@ void process_event(char event, int64_t now) {
     snprintf(cmd, sizeof(cmd), "setPlayerCmd:mute:%d", target);
     if (!send_command(cmd, now)) return;
     g_mute = target;
-    g_last_sync_ms = now;
+    g_last_sync_ms = monotonic_ms();
     LOG_INFO("ps5vol-net: mute -> %d", target);
     return;
   }
@@ -533,7 +578,7 @@ void process_event(char event, int64_t now) {
     if (!send_command(cmd, now)) return;
     g_vol = target;
   }
-  g_last_sync_ms = now;
+  g_last_sync_ms = monotonic_ms();
   LOG_INFO("ps5vol-net: event %c vol %d->%d", event, old_vol, g_vol);
 }
 
@@ -563,7 +608,7 @@ void drain_wake_pipe(int fd) {
 }
 
 void *net_worker(void *) {
-  const int wake_fd = g_wake_read_fd;
+  int wake_fd = g_wake_read_fd;
   bool warned_config = false;
   ConfigLoadResult last_load_result = ConfigLoadResult::Missing;
   Config initial;
@@ -594,7 +639,7 @@ void *net_worker(void *) {
   }
   LOG_INFO("ps5vol-net: listening on UDP %u", kEventPort);
 
-  const int raw = open_udp_on(kRawPort);
+  int raw = open_udp_on(kRawPort);
   if (raw < 0)
     LOG_WARN("ps5vol-net: cannot bind raw-input UDP %u errno=%d; "
              "press-to-bind capture is unavailable",
@@ -630,6 +675,14 @@ void *net_worker(void *) {
 
   for (;;) {
     handle_reload_request();
+    if (udp < 0) {
+      udp = open_udp_on(kEventPort);
+      if (udp >= 0)
+        LOG_INFO("ps5vol-net: listening on UDP %u again", kEventPort);
+      else
+        log_throttled(monotonic_ms(), "cannot reopen event UDP %u errno=%d",
+                      kEventPort, errno);
+    }
 
     const int64_t deadline_now = monotonic_ms();
     const int64_t next_due = g_synced ? g_last_sync_ms + kSyncIdleMs
@@ -666,11 +719,25 @@ void *net_worker(void *) {
       usleep(200 * 1000);
       continue;
     }
-    if (pr > 0 && wake_idx >= 0 && (pfds[wake_idx].revents & POLLIN)) {
-      drain_wake_pipe(wake_fd);
-      handle_reload_request();
+    if (pr > 0 && wake_idx >= 0) {
+      const short rev = pfds[wake_idx].revents;
+      if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+        log_throttled(monotonic_ms(),
+                      "wake pipe error revents=0x%x; using poll fallback",
+                      (unsigned)rev);
+        wake_fd = -1;
+      } else if (rev & POLLIN) {
+        drain_wake_pipe(wake_fd);
+        handle_reload_request();
+      }
     }
-    if (pr > 0 && (pfds[0].revents & POLLIN)) {
+    if (pr > 0 && (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL))) {
+      log_throttled(monotonic_ms(),
+                    "event UDP error revents=0x%x; reopening socket",
+                    (unsigned)pfds[0].revents);
+      close(udp);
+      udp = -1;
+    } else if (pr > 0 && (pfds[0].revents & POLLIN)) {
       char buf[16];
       const ssize_t n = recv(udp, buf, sizeof(buf), 0);
       if (n > 0) {
@@ -682,34 +749,50 @@ void *net_worker(void *) {
         publish_state();
       }
     }
-    if (raw_idx >= 0 && pr > 0 && (pfds[raw_idx].revents & POLLIN)) {
-      unsigned char packet[16];
-      const ssize_t n = recv(raw, packet, sizeof(packet), 0);
-      if (n >= 4) {
-        const uint32_t mask = static_cast<uint32_t>(packet[0]) |
-                              (static_cast<uint32_t>(packet[1]) << 8) |
-                              (static_cast<uint32_t>(packet[2]) << 16) |
-                              (static_cast<uint32_t>(packet[3]) << 24);
-        update_raw_buttons(mask, monotonic_ms());
+    if (raw_idx >= 0 && pr > 0) {
+      const short rev = pfds[raw_idx].revents;
+      if (rev & (POLLERR | POLLHUP | POLLNVAL)) {
+        log_throttled(monotonic_ms(),
+                      "raw-input UDP error revents=0x%x; reopening socket",
+                      (unsigned)rev);
+        close(raw);
+        raw = open_udp_on(kRawPort);
+        if (raw < 0)
+          LOG_WARN("ps5vol-net: raw-input UDP unavailable errno=%d; "
+                   "press-to-bind capture is unavailable",
+                   errno);
+        else
+          LOG_INFO("ps5vol-net: listening for raw buttons on UDP %u again",
+                   kRawPort);
+      } else if (rev & POLLIN) {
+        unsigned char packet[16];
+        const ssize_t n = recv(raw, packet, sizeof(packet), 0);
+        if (n >= 4) {
+          const uint32_t mask = static_cast<uint32_t>(packet[0]) |
+                                (static_cast<uint32_t>(packet[1]) << 8) |
+                                (static_cast<uint32_t>(packet[2]) << 16) |
+                                (static_cast<uint32_t>(packet[3]) << 24);
+          update_raw_buttons(mask, monotonic_ms());
+        }
       }
     }
 
     int64_t now = monotonic_ms();
     if (g_synced && now - g_last_sync_ms >= kSyncIdleMs) {
       if (g_conn >= 0 || http_open()) {
-        if (!sync_status(now)) {
+        if (!sync_status()) {
           http_reset();
           g_synced = false;
         }
       } else {
         g_synced = false;
-        g_last_attempt_ms = now;
+        g_last_attempt_ms = monotonic_ms();
       }
       publish_state();
     } else if (!g_synced && now - g_last_attempt_ms >= kSyncMaxAgeMs) {
       g_last_attempt_ms = now;
       if (g_conn >= 0 || http_open()) {
-        if (!sync_status(now)) {
+        if (!sync_status()) {
           http_reset();
           g_synced = false;
         }
@@ -778,6 +861,30 @@ void net_bridge_request_reload(void) {
   }
 }
 
+void net_bridge_arm_raw_capture(void) {
+  const int64_t now = monotonic_ms();
+  bool send_arm = false;
+  pthread_mutex_lock(&g_raw_mu);
+  if (g_raw_last_learn_ms == 0 ||
+      now - g_raw_last_learn_ms > kRawCaptureIdleMs) {
+    /* Start each capture session from a clean host-side snapshot. */
+    g_raw_current = 0;
+    g_raw_chord_union = 0;
+    g_raw_last_chord = 0;
+    g_raw_active = false;
+  }
+  if (g_raw_last_arm_ms == 0 || now - g_raw_last_arm_ms >= kRawArmRefreshMs) {
+    g_raw_last_arm_ms = now;
+    send_arm = true;
+  }
+  g_raw_last_learn_ms = now;
+  pthread_mutex_unlock(&g_raw_mu);
+  if (send_arm) {
+    const char token = 1;
+    (void)send_loopback_packet(kRawControlPort, &token, 1);
+  }
+}
+
 void net_bridge_get_raw_input(RawInputState *out) {
   if (!out) return;
   RawInputState state{};
@@ -796,14 +903,5 @@ void net_bridge_get_raw_input(RawInputState *out) {
 
 bool net_bridge_send_event(char event) {
   if (event != 'U' && event != 'D' && event != 'M') return false;
-  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
-  if (fd < 0) return false;
-  sockaddr_in addr{};
-  addr.sin_family = AF_INET;
-  addr.sin_port = htons(kEventPort);
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  const ssize_t n = sendto(fd, &event, 1, 0,
-                           reinterpret_cast<sockaddr *>(&addr), sizeof(addr));
-  close(fd);
-  return n == 1;
+  return send_loopback_packet(kEventPort, &event, 1);
 }

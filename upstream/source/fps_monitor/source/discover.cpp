@@ -195,6 +195,7 @@ std::string discover_wiim_json_uncached(int timeout_ms) {
       "ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n"
       "\r\n";
 
+  constexpr size_t kMaxLocations = 64;
   std::vector<std::string> locations;
   int sends = 0;
   int64_t next_send = now_ms();
@@ -214,7 +215,11 @@ std::string discover_wiim_json_uncached(int timeout_ms) {
     pfd.fd = fd;
     pfd.events = POLLIN;
     const int rc = poll(&pfd, 1, wait_ms);
-    if (rc <= 0) continue;
+    if (rc < 0) {
+      if (errno == EINTR) continue;
+      break;
+    }
+    if (rc == 0) continue;
     char buf[4096];
     sockaddr_in from{};
     socklen_t from_len = sizeof(from);
@@ -224,8 +229,9 @@ std::string discover_wiim_json_uncached(int timeout_ms) {
     std::string location;
     if (!extract_header(std::string(buf, (size_t)n), "location", location))
       continue;
-    if (std::find(locations.begin(), locations.end(), location) ==
-        locations.end())
+    if (locations.size() < kMaxLocations &&
+        std::find(locations.begin(), locations.end(), location) ==
+            locations.end())
       locations.push_back(location);
   }
   close(fd);

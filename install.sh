@@ -30,7 +30,7 @@ Options:
   --host <ip>        PS5 LAN address (or set PS5_HOST)
   --engine <url>     ps5upload engine URL (or set PS5UPLOAD_URL)
                      default: http://127.0.0.1:19113
-  --version <tag>    Release tag to download, e.g. v1.6.1 (default: latest)
+  --version <tag>    Release tag to download, e.g. v1.6.4 (default: latest)
   --file <path>      Install a local volbridge.elf instead of downloading
   --allow-unverified Download without SHA-256 verification (not recommended)
   --uninstall        Remove local/volbridge from autoload and Payload Manager
@@ -95,9 +95,11 @@ if [[ "$MODE" == "install" ]]; then
         (cd "${TMP_DIR}" && grep ' volbridge\.elf$' SHA256SUMS | sha256sum -c -) \
           || die "checksum verification failed"
       elif command -v shasum >/dev/null 2>&1; then
-        expected="$(grep ' volbridge\.elf$' "${TMP_DIR}/SHA256SUMS" | awk '{print $1}')"
+        if ! expected="$(grep ' volbridge\.elf$' "${TMP_DIR}/SHA256SUMS" | awk '{print $1}')"; then
+          die "checksum verification failed (no volbridge.elf entry)"
+        fi
         actual="$(shasum -a 256 "${TMP_DIR}/volbridge.elf" | awk '{print $1}')"
-        [[ "$expected" == "$actual" ]] || die "checksum verification failed"
+        [[ -n "$expected" && "$expected" == "$actual" ]] || die "checksum verification failed"
       else
         die "no sha256sum/shasum found; install a SHA-256 tool or pass --allow-unverified"
       fi

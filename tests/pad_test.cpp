@@ -83,44 +83,117 @@ int main() {
   assert(step(i, kR3 | kIntercepted, def, 0.9f, 0, 0) == 0);
   assert(step(i, kR3, def, 0.9f, 0, 10) == 0);
 
-  // Lazy-timestamp helper: idle frames and arms without events need no clock.
-  PadState lazy;
-  assert(!pad_update_needs_time(lazy, 0, def, 0.0f, 0.0f));
-  assert(!pad_update_needs_time(lazy, kCross, def, 0.9f, 0.0f));
-  assert(pad_update_needs_time(lazy, kR3, def, 0.0f, 0.0f)); // press edge
-  assert(step(lazy, kR3, def, 0.0f, 0.0f, 10) == 0);
-  assert(!pad_update_needs_time(lazy, kR3, def, 0.0f, 0.0f));
-  assert(pad_update_needs_time(lazy, kR3, def, 0.8f, 0.0f));
-  assert(step(lazy, kR3, def, 0.8f, 0.0f, 20) == 1);
-  // Repeat check reads the clock while held, including hysteresis band.
-  assert(pad_update_needs_time(lazy, kR3, def, 0.8f, 0.0f));
-  assert(pad_update_needs_time(lazy, kR3, def, 0.5f, 0.0f));
-  assert(!pad_update_needs_time(lazy, kR3, def, 0.0f, 0.0f));
-  // Releasing the modifier is an edge and needs the clock.
-  assert(pad_update_needs_time(lazy, 0, def, 0.0f, 0.0f));
-  PadState clicks;
-  clicks.clicks = 1;
-  assert(pad_update_needs_time(clicks, 0, def, 0.0f, 0.0f));
-  assert(!pad_update_needs_time(clicks, kIntercepted, def, 0.0f, 0.0f));
+  // Lazy clock: idle frames and no-op holds must not read the clock.
+  int clock_calls = 0;
+  auto lazy_step = [&](PadState &s, uint32_t buttons, const Controls &c,
+                       float ry, float ly, int64_t time_ms, char *event) {
+    char e[4] = {};
+    const int n = pad_update_lazy(
+        s, buttons, c, ry, ly,
+        [&]() -> int64_t {
+          ++clock_calls;
+          return time_ms;
+        },
+        e);
+    if (event && n) *event = e[0];
+    return n;
+  };
 
-  // When the helper says no timestamp is needed, arbitrary timestamps must
-  // produce the same state and events (no hidden time dependence).
-  {
-    PadState a{}, b{};
-    a.mod_prev = b.mod_prev = true;
-    a.mod_armed = b.mod_armed = true;
-    a.dir_latch = b.dir_latch = 1;
-    a.next_repeat_ms = b.next_repeat_ms = 0;
-    char ea[4] = {}, eb[4] = {};
-    assert(!pad_update_needs_time(a, kR3, def, 0.0f, 0.0f));
-    assert(pad_update(a, kR3, def, 0.0f, 0.0f, 0, ea) == 0);
-    assert(pad_update(b, kR3, def, 0.0f, 0.0f, 999999, eb) == 0);
-    assert(a.mod_prev == b.mod_prev);
-    assert(a.mod_armed == b.mod_armed);
-    assert(a.dir_latch == b.dir_latch);
-    assert(a.next_repeat_ms == b.next_repeat_ms);
-    assert(a.mod_tilted == b.mod_tilted);
-  }
+  PadState lazy;
+  assert(lazy_step(lazy, 0, def, 0.0f, 0.0f, 0, nullptr) == 0);
+  assert(clock_calls == 0);
+  assert(lazy_step(lazy, kCross, def, 0.9f, 0.0f, 0, nullptr) == 0);
+  assert(clock_calls == 0);
+  assert(lazy_step(lazy, kR3, def, 0.0f, 0.0f, 10, nullptr) == 0);
+  assert(clock_calls == 1); // press edge
+  const int after_press = clock_calls;
+  assert(lazy_step(lazy, kR3, def, 0.0f, 0.0f, 20, nullptr) == 0);
+  assert(clock_calls == after_press);
+  assert(lazy_step(lazy, kR3, def, 0.8f, 0.0f, 30, &ev) == 1 && ev == 'U');
+  assert(clock_calls == after_press + 1);
+  const int after_tilt = clock_calls;
+  assert(lazy_step(lazy, kR3, def, 0.0f, 0.0f, 40, nullptr) == 0);
+  assert(clock_calls == after_tilt); // clears latch without waiting on time
+  assert(lazy_step(lazy, 0, def, 0.0f, 0.0f, 50, nullptr) == 0);
+  assert(clock_calls == after_tilt + 1); // release edge
+
+  PadState click_state;
+  click_state.clicks = 1;
+  clock_calls = 0;
+  assert(lazy_step(click_state, 0, def, 0.0f, 0.0f, 0, nullptr) == 0);
+  assert(clock_calls == 1);
+  PadState intercepted_state;
+  clock_calls = 0;
+  assert(lazy_step(intercepted_state, kR3 | kIntercepted, def, 0.9f, 0.0f, 0,
+                   nullptr) == 0);
+  assert(clock_calls == 0);
+
+  // Exhaustive lazy-clock check: at most one clock call per update; when the
+  // clock is not called, arbitrary timestamps produce identical state/events;
+  // the lazy update always matches the explicit-timestamp wrapper.
+  auto same_state = [](const PadState &a, const PadState &b) {
+    return a.mod_prev == b.mod_prev && a.mod_armed == b.mod_armed &&
+           a.mod_tilted == b.mod_tilted && a.dir_latch == b.dir_latch &&
+           a.mod_down_ms == b.mod_down_ms &&
+           a.next_repeat_ms == b.next_repeat_ms && a.clicks == b.clicks &&
+           a.last_release_ms == b.last_release_ms;
+  };
+  const uint32_t button_cases[] = {0,      kR3,       kR3 | kIntercepted,
+                                   kCross, kL1 | kR1, kR3 | kUp};
+  const float y_cases[] = {-1.0f, -0.5f, -0.2f, 0.0f, 0.2f, 0.5f, 1.0f};
+  for (int mod_prev = 0; mod_prev < 2; ++mod_prev)
+    for (int mod_armed = 0; mod_armed < 2; ++mod_armed)
+      for (int mod_tilted = 0; mod_tilted < 2; ++mod_tilted)
+        for (int latch_i = 0; latch_i < 3; ++latch_i)
+          for (int repeat = 0; repeat < 2; ++repeat)
+            for (int clicks = 0; clicks < 2; ++clicks)
+              for (int release = 0; release < 2; ++release)
+                for (const uint32_t buttons : button_cases)
+                  for (const float ry : y_cases) {
+                    PadState st{};
+                    st.mod_prev = mod_prev != 0;
+                    st.mod_armed = mod_armed != 0;
+                    st.mod_tilted = mod_tilted != 0;
+                    st.dir_latch = static_cast<int8_t>(latch_i - 1);
+                    st.next_repeat_ms = repeat ? 100 : 0;
+                    st.clicks = clicks;
+                    st.last_release_ms = release ? -1000 : 0;
+
+                    PadState lazy_state = st;
+                    PadState zero_state = st;
+                    PadState huge_state = st;
+                    PadState expected_state = st;
+                    char lazy_ev[4] = {};
+                    char zero_ev[4] = {};
+                    char huge_ev[4] = {};
+                    char expected_ev[4] = {};
+                    int calls = 0;
+                    const int nl = pad_update_lazy(
+                        lazy_state, buttons, def, ry, 0.0f,
+                        [&]() -> int64_t {
+                          ++calls;
+                          return 424242;
+                        },
+                        lazy_ev);
+                    assert(calls <= 1);
+                    const int nz = pad_update(zero_state, buttons, def, ry,
+                                              0.0f, 0, zero_ev);
+                    const int nh = pad_update(huge_state, buttons, def, ry,
+                                              0.0f, 999999, huge_ev);
+                    const int ne = pad_update(expected_state, buttons, def, ry,
+                                              0.0f, 424242, expected_ev);
+                    assert(nl == ne && same_state(lazy_state, expected_state));
+                    for (int i = 0; i < nl; ++i)
+                      assert(lazy_ev[i] == expected_ev[i]);
+                    if (calls == 0) {
+                      assert(nl == nz && nl == nh);
+                      assert(same_state(lazy_state, zero_state));
+                      assert(same_state(zero_state, huge_state));
+                      for (int i = 0; i < nl; ++i)
+                        assert(lazy_ev[i] == zero_ev[i] &&
+                               zero_ev[i] == huge_ev[i]);
+                    }
+                  }
 
   printf("pad logic tests passed\n");
   return 0;

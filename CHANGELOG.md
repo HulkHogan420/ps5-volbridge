@@ -5,6 +5,64 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v1.6.4 — Smarter capture and cleaner background work
+
+Removes remaining page-ordering races and idle background work while hardening
+socket recovery and keeping press-to-bind capture active only while listening.
+
+### Fixed
+- Save & apply, unlock and **Test connection** no longer let an older config
+  response overwrite the form. Configured IP/step/scheme values and the worker's
+  applied values are reported separately, so the form no longer briefly reverts
+  after a save and **Test connection** waits for the applied IP and scheme.
+- Cancelling and restarting press-to-bind capture ignores stale in-flight
+  `/api/learn` responses instead of mixing them into the new capture. Save and
+  test disable config fields while in flight, and test polling now checks HTTP
+  error responses.
+- Host runtime diagnostics are refreshed by a background status thread, so
+  watcher PID/online/failure information stays current even while the main loop
+  is waiting on watcher startup or injection. The status snapshot is packed into
+  one atomic value so fields cannot be mixed.
+- Network worker sync/retry timestamps now measure from HTTP completion rather
+  than request start, avoiding immediate back-to-back retries after slow calls.
+  The worker also recovers from UDP/wake poll error events instead of spinning,
+  and the settings listener treats transient client accept errors as retryable
+  instead of recreating the listening socket.
+- Discovery stops cleanly on persistent poll errors, and the SSDP responder list
+  is capped. The watcher's loopback UDP sockets are nonblocking and retry
+  initialization with backoff instead of staying dead after a first failure.
+- Saving over an oversized config now reports `config.ini is too large` on POST
+  as well as GET. The installer's `shasum` path reports a clear checksum error
+  when `SHA256SUMS` has no `volbridge.elf` entry.
+
+### Performance
+- The settings server and ShellUI watcher cache the parsed config briefly using
+  file stat identity plus a short TTL, and saves invalidate the cache. This
+  avoids reopening/parsing `config.ini` on every 100 ms capture poll.
+- Press-to-bind raw button snapshots are streamed only while the host arms a
+  capture session. Ordinary gameplay button changes no longer wake the host
+  worker; capture start still syncs the current button mask for compatibility.
+- The hook uses a single lazy-timestamp gesture evaluator: idle frames and
+  no-op holds skip clock reads, and active updates no longer evaluate the
+  gesture plan twice. Tests exhaustively verify lazy and explicit timestamp
+  equivalence.
+- The settings page updates only the sync-age span while status details are
+  unchanged. The host reuses one loopback UDP sender for quick volume and
+  capture-arm packets, and the home-tile marker is cached instead of checked on
+  every status poll.
+
+### Developer notes
+- Expanded host tests cover applied/configured endpoint fields, exhaustive
+  lazy-clock equivalence, stale config-response races, capture cancel/restart
+  races, test connection applied IP/scheme checks and oversized POST messages.
+- Updated installer usage example and docs for v1.6.4.
+
+### Notes
+- Reinstall for the host, settings page and network worker fixes. Reboot (or
+  reload SceShellUI) when convenient to load the updated embedded watcher with
+  capture-gated raw streaming and the lazy hook evaluator; an older loaded
+  watcher continues to work with the updated host.
+
 ## v1.6.3 — Faster polling and steadier background work
 
 Reduces idle work in the settings page, host worker and controller watcher

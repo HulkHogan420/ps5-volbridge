@@ -3,6 +3,6 @@
 
 namespace ps5vol {
 
-inline constexpr const char *kVersion = "1.6.3";
+inline constexpr const char *kVersion = "1.6.4";
 
 } // namespace ps5vol

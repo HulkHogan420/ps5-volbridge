@@ -204,11 +204,25 @@ bool alive_marker(const char *name, const char *expected_proc) {
 std::atomic<int> g_inject_failures{0};
 std::atomic<bool> g_inject_gave_up{false};
 
-/* RuntimeStatus snapshot cached by the main loop so settings requests only
- * do atomic loads instead of process/marker checks. */
-std::atomic<int> g_cached_shell_pid{0};
-std::atomic<int> g_cached_watcher_pid{0};
-std::atomic<bool> g_cached_watcher_online{false};
+/* RuntimeStatus snapshot packed into one atomic so settings requests only do
+ * an atomic load and never observe a mixed PID/online state. */
+std::atomic<uint64_t> g_cached_runtime{0};
+
+uint64_t pack_runtime_status(int shell_pid, int watcher_pid, bool online) {
+  return (static_cast<uint64_t>(static_cast<uint32_t>(shell_pid)) << 32) |
+         (static_cast<uint64_t>(static_cast<uint32_t>(watcher_pid) &
+                                0x7fffffffu)
+          << 1) |
+         (online ? 1u : 0u);
+}
+
+void *runtime_status_thread(void *) {
+  for (;;) {
+    sleep(1);
+    ps5vol::runtime_status_refresh();
+  }
+  return nullptr;
+}
 
 bool sprx_loaded(pid_t pid, const char *name) {
   uint32_t handle = static_cast<uint32_t>(-1);
@@ -238,7 +252,8 @@ bool wait_shellui_ready(pid_t pid) {
 }
 
 void ensure_watcher(onion::ToolboxInject &injector) {
-  const pid_t pid = onion_find_pid("SceShellUI");
+  /* The background status thread refreshes the cached PID once a second. */
+  const pid_t pid = static_cast<pid_t>(ps5vol::runtime_status_get().shell_pid);
   timespec ts{};
   clock_gettime(CLOCK_MONOTONIC, &ts);
   static pid_t last_pid = -1;
@@ -306,13 +321,6 @@ void ensure_watcher(onion::ToolboxInject &injector) {
              (int)outcome.pid);
 }
 
-bool watcher_online() {
-  const pid_t shell_pid = onion_find_pid("SceShellUI");
-  pid_t watcher_pid = -1;
-  return shell_pid > 1 && onion_ready_read_pid(kShellUiMarker, &watcher_pid) &&
-         watcher_pid == shell_pid && onion_proc_is_alive(watcher_pid);
-}
-
 /* One toast per host run, only once both the controller watcher is attached
  * and the WiiM worker has a live connection. This is what the user sees after
  * the ~2 minute post-boot settle wait. */
@@ -322,7 +330,7 @@ void maybe_notify_ready() {
   NetBridgeState state{};
   net_bridge_get_state(&state);
   if (state.wiim_ip[0] == 0 || !state.synced) return;
-  if (!watcher_online()) return;
+  if (!ps5vol::runtime_status_get().watcher_online) return;
   onion_notify(0, "[PS5 Volume Bridge] Ready - volume controls are active.");
   LOG_INFO("ps5vol: ready notification sent (watcher online, WiiM synced)");
   notified = true;
@@ -340,17 +348,29 @@ void runtime_status_refresh() {
     watcher_pid = (int)raw_watcher_pid;
   const bool online = shell_pid > 1 && watcher_pid == shell_pid &&
                       onion_proc_is_alive(watcher_pid);
-  g_cached_shell_pid.store(shell_pid, std::memory_order_relaxed);
-  g_cached_watcher_pid.store(watcher_pid, std::memory_order_relaxed);
-  g_cached_watcher_online.store(online, std::memory_order_relaxed);
+  g_cached_runtime.store(pack_runtime_status(shell_pid, watcher_pid, online),
+                         std::memory_order_release);
+}
+
+void runtime_status_start() {
+  runtime_status_refresh();
+  pthread_t thread;
+  const int rc =
+      pthread_create(&thread, nullptr, runtime_status_thread, nullptr);
+  if (rc == 0) {
+    pthread_detach(thread);
+  } else {
+    LOG_WARN("ps5vol: runtime status thread failed rc=%d", rc);
+  }
 }
 
 RuntimeStatus runtime_status_get() {
   RuntimeStatus status{};
-  status.shell_pid = g_cached_shell_pid.load(std::memory_order_relaxed);
-  status.watcher_pid = g_cached_watcher_pid.load(std::memory_order_relaxed);
-  status.watcher_online =
-      g_cached_watcher_online.load(std::memory_order_relaxed);
+  const uint64_t snapshot = g_cached_runtime.load(std::memory_order_acquire);
+  status.shell_pid = static_cast<int>(static_cast<int32_t>(snapshot >> 32));
+  status.watcher_pid =
+      static_cast<int>((snapshot >> 1) & static_cast<uint64_t>(0x7fffffffu));
+  status.watcher_online = (snapshot & 1u) != 0;
   status.inject_failures = g_inject_failures.load(std::memory_order_relaxed);
   status.inject_gave_up = g_inject_gave_up.load(std::memory_order_relaxed);
   return status;
@@ -387,7 +407,7 @@ int main() {
   }
   (void)onion_ready_signal_pid(kHostMarker, getpid());
 
-  ps5vol::runtime_status_refresh();
+  ps5vol::runtime_status_start();
   if (net_bridge_start() != 0)
     LOG_ERROR("ps5vol: network worker did not start");
   if (settings_server_start() != 0)
@@ -399,7 +419,6 @@ int main() {
   onion::ToolboxInject injector(kShellUiMarker);
   while (true) {
     ensure_watcher(injector);
-    ps5vol::runtime_status_refresh();
     maybe_notify_ready();
     sleep(1);
   }

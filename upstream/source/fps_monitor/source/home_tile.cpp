@@ -388,6 +388,7 @@ pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 unsigned g_gen = 0, g_done = 0;
 Want g_want = Want::Restore;
 bool g_running = false, g_busy = false;
+bool g_installed = false, g_marker_initialized = false;
 std::string g_error;
 time_t g_settle_sec = 0;
 
@@ -409,12 +410,16 @@ void *worker(void *) {
   while (g_done != g_gen) {
     const unsigned gen = g_gen;
     const Want want = g_want;
+    g_error.clear();
     pthread_mutex_unlock(&g_mu);
     LOG_INFO("ps5vol: home tile %s",
              want == Want::On ? "adding" : "restoring after start");
     std::string err = want == Want::On ? add_tile() : restore_tile();
     if (!err.empty()) LOG_WARN("ps5vol: home tile failed: %s", err.c_str());
+    const bool installed = access(kMarker, F_OK) == 0;
     pthread_mutex_lock(&g_mu);
+    g_installed = installed;
+    g_marker_initialized = true;
     g_done = gen;
     g_error = std::move(err);
   }
@@ -428,6 +433,7 @@ void request(Want want) {
   ++g_gen;
   g_want = want;
   g_busy = true;
+  g_error.clear();
   if (!g_running) {
     pthread_t thr = nullptr;
     if (const int rc = pthread_create(&thr, nullptr, worker, nullptr)) {
@@ -447,7 +453,12 @@ void request(Want want) {
 
 void home_tile_start(time_t boot_settle_sec) {
   g_settle_sec = boot_settle_sec;
-  switch (ps5vol::tile::start_action(access(kMarker, F_OK) == 0)) {
+  const bool marker = access(kMarker, F_OK) == 0;
+  pthread_mutex_lock(&g_mu);
+  g_installed = marker;
+  g_marker_initialized = true;
+  pthread_mutex_unlock(&g_mu);
+  switch (ps5vol::tile::start_action(marker)) {
   case ps5vol::tile::Start::Restore:
     request(Want::Restore);
     break;
@@ -459,11 +470,14 @@ void home_tile_start(time_t boot_settle_sec) {
 }
 
 HomeTileState home_tile_state() {
-  const bool installed = access(kMarker, F_OK) == 0;
   pthread_mutex_lock(&g_mu);
+  if (!g_marker_initialized) {
+    g_installed = access(kMarker, F_OK) == 0;
+    g_marker_initialized = true;
+  }
   /* While busy, the tile is being added/restored (at payload start there is
    * no marker yet). */
-  HomeTileState s{g_busy ? true : installed, g_busy, g_error};
+  HomeTileState s{g_busy ? true : g_installed, g_busy, g_error};
   pthread_mutex_unlock(&g_mu);
   return s;
 }

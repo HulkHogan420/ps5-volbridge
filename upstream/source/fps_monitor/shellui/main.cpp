@@ -31,8 +31,10 @@ extern "C" {
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -45,6 +47,8 @@ namespace {
 
 constexpr uint16_t kEventPort = 39032;
 constexpr uint16_t kRawPort = 39033;
+constexpr uint16_t kRawControlPort = 39034;
+constexpr int64_t kRawCaptureMs = 2000;
 constexpr const char *kReadyMarker = "ps5vol_ui2";
 constexpr const char *kConfigPath = "/user/data/ps5vol/config.ini";
 constexpr unsigned kConfigPollSec = 1;
@@ -77,55 +81,156 @@ int64_t monotonic_ms() {
   return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-int g_udp_fd = -2;
-sockaddr_in g_udp_addr{};
-
-void send_event(char event) {
-  if (g_udp_fd == -2) {
-    g_udp_fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (g_udp_fd >= 0) {
-      std::memset(&g_udp_addr, 0, sizeof(g_udp_addr));
-      g_udp_addr.sin_family = AF_INET;
-      g_udp_addr.sin_port = htons(kEventPort);
-      g_udp_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    } else {
-      LOG_ERROR("ps5vol-ui: UDP socket failed errno=%d", errno);
-    }
-  }
-  if (g_udp_fd >= 0) {
-    (void)sendto(g_udp_fd, &event, 1, 0,
-                 reinterpret_cast<sockaddr *>(&g_udp_addr), sizeof(g_udp_addr));
-  }
+int open_loopback_sender(uint16_t port, sockaddr_in &addr) {
+  const int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0) return -1;
+  const int flags = fcntl(fd, F_GETFL, 0);
+  if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  std::memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(port);
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  return fd;
 }
 
-int g_raw_fd = -2;
+int g_udp_fd = -1;
+sockaddr_in g_udp_addr{};
+int64_t g_udp_retry_ms = 0;
+
+void send_event(char event) {
+  if (g_udp_fd < 0) {
+    const int64_t now = monotonic_ms();
+    if (now < g_udp_retry_ms) return;
+    g_udp_fd = open_loopback_sender(kEventPort, g_udp_addr);
+    if (g_udp_fd < 0) {
+      g_udp_retry_ms = now + 2000;
+      LOG_ERROR("ps5vol-ui: UDP socket failed errno=%d", errno);
+      return;
+    }
+  }
+  (void)sendto(g_udp_fd, &event, 1, 0,
+               reinterpret_cast<sockaddr *>(&g_udp_addr), sizeof(g_udp_addr));
+}
+
+int g_raw_fd = -1;
 sockaddr_in g_raw_addr{};
+int64_t g_raw_retry_ms = 0;
 
 /* Raw button snapshots for the settings page's press-to-bind capture. Only
  * the primary controller (device index 0) is sent, and only when the
- * supported-button mask changes. */
+ * supported-button mask changes or the host arms a new capture session. */
 void send_raw_buttons(uint32_t mask) {
-  if (g_raw_fd == -2) {
-    g_raw_fd = socket(AF_INET, SOCK_DGRAM, 0);
-    if (g_raw_fd >= 0) {
-      std::memset(&g_raw_addr, 0, sizeof(g_raw_addr));
-      g_raw_addr.sin_family = AF_INET;
-      g_raw_addr.sin_port = htons(kRawPort);
-      g_raw_addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    } else {
+  if (g_raw_fd < 0) {
+    const int64_t now = monotonic_ms();
+    if (now < g_raw_retry_ms) return;
+    g_raw_fd = open_loopback_sender(kRawPort, g_raw_addr);
+    if (g_raw_fd < 0) {
+      g_raw_retry_ms = now + 2000;
       LOG_ERROR("ps5vol-ui: raw UDP socket failed errno=%d", errno);
+      return;
     }
   }
-  if (g_raw_fd >= 0) {
-    unsigned char packet[4] = {
-        static_cast<unsigned char>(mask & 0xff),
-        static_cast<unsigned char>((mask >> 8) & 0xff),
-        static_cast<unsigned char>((mask >> 16) & 0xff),
-        static_cast<unsigned char>((mask >> 24) & 0xff),
-    };
-    (void)sendto(g_raw_fd, packet, sizeof(packet), 0,
-                 reinterpret_cast<sockaddr *>(&g_raw_addr), sizeof(g_raw_addr));
+  unsigned char packet[4] = {
+      static_cast<unsigned char>(mask & 0xff),
+      static_cast<unsigned char>((mask >> 8) & 0xff),
+      static_cast<unsigned char>((mask >> 16) & 0xff),
+      static_cast<unsigned char>((mask >> 24) & 0xff),
+  };
+  (void)sendto(g_raw_fd, packet, sizeof(packet), 0,
+               reinterpret_cast<sockaddr *>(&g_raw_addr), sizeof(g_raw_addr));
+}
+
+/* Press-to-bind capture is armed by the host over UDP when the settings page
+ * polls /api/learn. Raw button packets are only streamed while a capture is
+ * armed, so ordinary gameplay button presses do not wake the host worker. */
+int g_raw_control_fd = -1;
+std::atomic<bool> g_raw_capture_active{false};
+std::atomic<bool> g_raw_capture_always{false};
+std::atomic<bool> g_raw_sync_requested{false};
+
+bool init_raw_capture_control() {
+  int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd >= 0) {
+    const int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(kRawControlPort);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0) {
+      g_raw_control_fd = fd;
+      return true;
+    }
+    const int err = errno;
+    close(fd);
+    errno = err;
   }
+  g_raw_capture_always.store(true, std::memory_order_release);
+  LOG_WARN("ps5vol-ui: raw capture control bind failed errno=%d; "
+           "streaming raw buttons continuously",
+           errno);
+  return false;
+}
+
+void *raw_capture_thread(void *) {
+  int64_t deadline_ms = 0;
+  for (;;) {
+    const bool active = g_raw_capture_active.load(std::memory_order_relaxed);
+    int timeout = -1;
+    if (active) {
+      const int64_t left = deadline_ms - monotonic_ms();
+      timeout = left > 0 ? (int)left : 0;
+    }
+    pollfd pfd{};
+    pfd.fd = g_raw_control_fd;
+    pfd.events = POLLIN;
+    const int pr = poll(&pfd, 1, timeout);
+    if (pr < 0) {
+      if (errno == EINTR) continue;
+      usleep(200 * 1000);
+      continue;
+    }
+    if (pr == 0) {
+      g_raw_capture_active.store(false, std::memory_order_release);
+      deadline_ms = 0;
+      continue;
+    }
+    if (!(pfd.revents & POLLIN)) {
+      if (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)) usleep(200 * 1000);
+      continue;
+    }
+    char buf[32];
+    for (;;) {
+      const ssize_t n = recv(g_raw_control_fd, buf, sizeof(buf), 0);
+      if (n > 0) continue;
+      if (n < 0 && errno == EINTR) continue;
+      break;
+    }
+    const bool was_active =
+        g_raw_capture_active.load(std::memory_order_relaxed);
+    deadline_ms = monotonic_ms() + kRawCaptureMs;
+    if (!was_active) {
+      g_raw_capture_active.store(true, std::memory_order_release);
+      g_raw_sync_requested.store(true, std::memory_order_release);
+    }
+  }
+  return nullptr;
+}
+
+void start_raw_capture_thread() {
+  if (g_raw_control_fd < 0) return;
+  pthread_t thread;
+  const int rc = pthread_create(&thread, nullptr, raw_capture_thread, nullptr);
+  if (rc == 0) {
+    pthread_detach(thread);
+    return;
+  }
+  LOG_WARN("ps5vol-ui: raw capture thread failed rc=%d; streaming "
+           "continuously",
+           rc);
+  g_raw_capture_always.store(true, std::memory_order_release);
+  close(g_raw_control_fd);
+  g_raw_control_fd = -1;
 }
 
 pthread_mutex_t g_hook_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -179,23 +284,66 @@ const char *axis_name(ps5vol::Axis a) {
 }
 
 /* Reads control_modifier / control_axis from config.ini. Missing or invalid
- * values leave the defaults (R3 + right stick). */
+ * values leave the defaults (R3 + right stick). The parsed result is cached
+ * briefly and invalidated by stat changes (atomic saves change the inode) so
+ * the background poller does not reopen/parse the file every second. */
+struct ControlsCache {
+  bool valid = false;
+  bool have_stat = false;
+  dev_t dev = 0;
+  ino_t ino = 0;
+  off_t size = 0;
+  time_t mtime = 0;
+  time_t ctime = 0;
+  int64_t read_ms = 0;
+  ps5vol::Controls controls;
+};
+ControlsCache g_controls_cache;
+constexpr int64_t kControlsCacheMs = 2500;
+
 void load_controls(ps5vol::Controls &out) {
-  out = ps5vol::Controls{};
-  std::string text;
-  if (ps5vol::web::read_config_file(kConfigPath, text) !=
-      ps5vol::web::ConfigReadStatus::Ok)
+  ps5vol::Controls loaded;
+  struct stat st {};
+  const bool have_stat = stat(kConfigPath, &st) == 0;
+  const int64_t now = monotonic_ms();
+  if (g_controls_cache.valid && g_controls_cache.have_stat == have_stat &&
+      (!have_stat || (g_controls_cache.dev == st.st_dev &&
+                      g_controls_cache.ino == st.st_ino &&
+                      g_controls_cache.size == st.st_size &&
+                      g_controls_cache.mtime == st.st_mtime &&
+                      g_controls_cache.ctime == st.st_ctime)) &&
+      now - g_controls_cache.read_ms < kControlsCacheMs) {
+    out = g_controls_cache.controls;
     return;
-  const ps5vol::web::ConfigValues values = ps5vol::web::parse_config_text(text);
-  uint32_t mask = 0;
-  if (ps5vol::modifier_mask(values.control_modifier, mask))
-    out.modifier_mask = mask;
-  if (values.control_axis == "left_y")
-    out.axis = ps5vol::Axis::LeftY;
-  else if (values.control_axis == "dpad")
-    out.axis = ps5vol::Axis::Dpad;
-  else
-    out.axis = ps5vol::Axis::RightY;
+  }
+
+  std::string text;
+  if (ps5vol::web::read_config_file(kConfigPath, text) ==
+      ps5vol::web::ConfigReadStatus::Ok) {
+    const ps5vol::web::ConfigValues values =
+        ps5vol::web::parse_config_text(text);
+    uint32_t mask = 0;
+    if (ps5vol::modifier_mask(values.control_modifier, mask))
+      loaded.modifier_mask = mask;
+    if (values.control_axis == "left_y")
+      loaded.axis = ps5vol::Axis::LeftY;
+    else if (values.control_axis == "dpad")
+      loaded.axis = ps5vol::Axis::Dpad;
+    else
+      loaded.axis = ps5vol::Axis::RightY;
+  }
+  g_controls_cache.valid = true;
+  g_controls_cache.have_stat = have_stat;
+  if (have_stat) {
+    g_controls_cache.dev = st.st_dev;
+    g_controls_cache.ino = st.st_ino;
+    g_controls_cache.size = st.st_size;
+    g_controls_cache.mtime = st.st_mtime;
+    g_controls_cache.ctime = st.st_ctime;
+  }
+  g_controls_cache.read_ms = now;
+  g_controls_cache.controls = loaded;
+  out = loaded;
 }
 
 /* Reads config on a background thread so the GamePad.GetData hook never does
@@ -241,9 +389,16 @@ GamePadData GetData_hook(int device_index) {
   if (device_index == 0) {
     const uint32_t raw =
         static_cast<uint32_t>(d.Buttons) & ps5vol::kSupportedMask;
-    if (raw != g_prev_raw_buttons) {
-      g_prev_raw_buttons = raw;
-      send_raw_buttons(raw);
+    const bool sync =
+        g_raw_sync_requested.load(std::memory_order_relaxed) &&
+        g_raw_sync_requested.exchange(false, std::memory_order_acq_rel);
+    const bool changed = raw != g_prev_raw_buttons;
+    if (changed) g_prev_raw_buttons = raw;
+    if (changed || sync) {
+      if (g_raw_capture_always.load(std::memory_order_relaxed) ||
+          g_raw_capture_active.load(std::memory_order_acquire)) {
+        send_raw_buttons(raw);
+      }
     }
   }
 
@@ -253,13 +408,10 @@ GamePadData GetData_hook(int device_index) {
       g_pads_gen[device_index] = gen;
     }
     const uint32_t buttons = static_cast<uint32_t>(d.Buttons);
-    const bool needs_time = ps5vol::pad_update_needs_time(
-        g_pads[device_index], buttons, controls, d.AnalogRightY, d.AnalogLeftY);
-    const int64_t now = needs_time ? monotonic_ms() : 0;
     char events[4];
-    const int n =
-        ps5vol::pad_update(g_pads[device_index], buttons, controls,
-                           d.AnalogRightY, d.AnalogLeftY, now, events);
+    const int n = ps5vol::pad_update_lazy(
+        g_pads[device_index], buttons, controls, d.AnalogRightY, d.AnalogLeftY,
+        []() { return monotonic_ms(); }, events);
     for (int i = 0; i < n; ++i)
       send_event(events[i]);
   }
@@ -348,6 +500,7 @@ int main(int argc, char const *argv[]) {
       LOG_WARN("ps5vol-ui: authid elevation failed for pid=%d", (int)pid);
 
     load_initial_controls();
+    (void)init_raw_capture_control();
 
     if (!resolve_symbols(pid)) return -1;
 
@@ -364,6 +517,7 @@ int main(int argc, char const *argv[]) {
 
   (void)onion_ready_signal_pid(kReadyMarker, pid);
   LOG_INFO("ps5vol-ui: watcher online pid=%d port=%u", (int)pid, kEventPort);
+  start_raw_capture_thread();
   pthread_t config_thread;
   if (pthread_create(&config_thread, nullptr, config_watcher_thread, nullptr) ==
       0) {

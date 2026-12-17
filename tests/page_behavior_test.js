@@ -73,8 +73,10 @@ async function main() {
       version: '1.6.0',
       wiim_ip: '192.168.1.50',
       wiim_scheme: 'https',
+      applied_wiim_ip: '192.168.1.50',
       applied_wiim_scheme: 'https',
       volume_step: 1,
+      applied_volume_step: 1,
       control_modifier: 'r3',
       control_axis: 'right_y',
       pin_set: false,
@@ -100,6 +102,9 @@ async function main() {
     configError: '',
     holdConfig: false,
     heldConfig: [],
+    holdLearn: false,
+    heldLearn: [],
+    learnPayload: { current_mask: 0, chord_mask: 0, completed_seq: 0 },
     intervalCallbacks: [],
     timeouts: [],
   };
@@ -154,8 +159,15 @@ async function main() {
     }
     if (url === '/api/discover') return response(200, []);
     if (url === '/api/logs') return response(200, { host: '', watcher: '', crash: '' });
-    if (url === '/api/learn')
-      return response(200, { current_mask: 0, chord_mask: 0, completed_seq: 0 });
+    if (url === '/api/learn') {
+      const payload = Object.assign({}, state.learnPayload);
+      if (state.holdLearn) {
+        return new Promise((resolve) => {
+          state.heldLearn.push((next) => resolve(response(200, next || payload)));
+        });
+      }
+      return response(200, payload);
+    }
     return response(404, { ok: false, error: 'not found' });
   }
 
@@ -215,6 +227,40 @@ async function main() {
   state.intervalCallbacks[0]();
   await flush();
   assert.strictEqual(state.configGetCalls, heldGets + 2);
+
+  // The status card reflects the worker's applied endpoint, not just the
+  // saved config value.
+  state.config.applied_wiim_ip = '192.168.1.51';
+  state.intervalCallbacks[0]();
+  await flush();
+  assert(el('status').innerHTML.includes('Applying new settings'));
+  state.config.applied_wiim_ip = '192.168.1.50';
+  state.intervalCallbacks[0]();
+  await flush();
+  assert(el('status').innerHTML.includes('Connected'));
+
+  // A stale config response started before Save must not overwrite the form.
+  state.holdConfig = true;
+  const staleGets = state.configGetCalls;
+  state.intervalCallbacks[0]();
+  await flush();
+  assert.strictEqual(state.heldConfig.length, 1);
+  el('wiim_ip').value = '192.168.1.56';
+  el('wiim_scheme').value = 'https';
+  el('volume_step').value = '1';
+  el('control_modifier').value = 'r3';
+  el('control_axis').value = 'right_y';
+  el('form').dispatch('submit');
+  await flush();
+  assert.strictEqual(state.config.wiim_ip, '192.168.1.56');
+  state.holdConfig = false;
+  state.heldConfig.shift()();
+  await flush();
+  assert.strictEqual(el('wiim_ip').value, '192.168.1.56');
+  state.intervalCallbacks[0]();
+  await flush();
+  assert.strictEqual(el('wiim_ip').value, '192.168.1.56');
+  assert(state.configGetCalls >= staleGets + 2);
 
   // Save with scheme + controls.
   el('wiim_ip').value = '192.168.1.55';
@@ -279,11 +325,12 @@ async function main() {
   el('modifier_btn').dispatch('click');
   assert(el('learn_msg').textContent.includes('Watcher is not online yet'));
 
-  // Test connection waits for the worker's applied scheme, not just the
-  // saved config value.
+  // Test connection waits for the worker's applied IP and scheme, not just
+  // the saved config values.
   state.config.watcher_online = true;
   state.config.wiim_ip = '192.168.1.55';
   state.config.wiim_scheme = 'http';
+  state.config.applied_wiim_ip = '192.168.1.50';
   state.config.applied_wiim_scheme = 'https';
   el('wiim_ip').value = '192.168.1.55';
   el('wiim_scheme').value = 'http';
@@ -296,10 +343,35 @@ async function main() {
   state.timeouts.pop()();
   await flush();
   assert(!el('msg').textContent.includes('Connected to'));
+  state.config.applied_wiim_ip = '192.168.1.55';
   state.config.applied_wiim_scheme = 'http';
   state.timeouts.pop()();
   await flush();
   assert(el('msg').textContent.includes('Connected to 192.168.1.55'));
+
+  // Cancelling and restarting capture must ignore an old in-flight poll.
+  const learnCbsBefore = state.intervalCallbacks.length;
+  el('modifier_btn').dispatch('click');
+  await flush();
+  assert.strictEqual(state.intervalCallbacks.length, learnCbsBefore + 1);
+  const oldLearnCb =
+    state.intervalCallbacks[state.intervalCallbacks.length - 1];
+  state.holdLearn = true;
+  oldLearnCb();
+  await flush();
+  assert.strictEqual(state.heldLearn.length, 1);
+  el('modifier_btn').dispatch('click'); // cancel old capture
+  state.holdLearn = false;
+  el('modifier_btn').dispatch('click'); // start new capture
+  await flush();
+  assert.strictEqual(state.intervalCallbacks.length, learnCbsBefore + 2);
+  const modBefore = el('control_modifier').value;
+  state.heldLearn.shift()(
+    { current_mask: 0, chord_mask: 1 << 10, completed_seq: 99 });
+  await flush();
+  assert(!el('learn_msg').textContent.includes('Captured'));
+  assert.strictEqual(el('control_modifier').value, modBefore);
+  el('modifier_btn').dispatch('click'); // cancel new capture
 
   // HTTP 500 JSON error details are surfaced on the status card.
   state.configError = 'config.ini is too large';

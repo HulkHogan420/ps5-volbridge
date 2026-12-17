@@ -12,9 +12,13 @@ struct RuntimeStatus {
   bool inject_gave_up = false;
 };
 
-/* Refreshes the lock-free snapshot returned by runtime_status_get(). Called
- * from the host main loop about once a second so settings requests do not scan
- * processes/markers on every /api/config poll. */
+/* Starts the background status thread and performs an initial synchronous
+ * refresh. The thread refreshes the lock-free snapshot once a second so
+ * settings requests never scan processes/markers and diagnostics stay current
+ * even if the main loop is blocked in watcher startup/injection. */
+void runtime_status_start();
+
+/* Refreshes the snapshot synchronously (used by runtime_status_start()). */
 void runtime_status_refresh();
 
 RuntimeStatus runtime_status_get();
