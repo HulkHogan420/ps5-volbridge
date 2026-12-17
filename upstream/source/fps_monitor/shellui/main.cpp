@@ -95,23 +95,41 @@ int open_loopback_sender(uint16_t port, sockaddr_in &addr) {
   return fd;
 }
 
+bool send_loopback_datagram(int &fd, sockaddr_in &addr, uint16_t port,
+                            int64_t &retry_ms, const void *data, size_t len,
+                            const char *kind) {
+  if (fd < 0) {
+    const int64_t now = monotonic_ms();
+    if (now < retry_ms) return false;
+    fd = open_loopback_sender(port, addr);
+    if (fd < 0) {
+      retry_ms = now + 2000;
+      LOG_ERROR("ps5vol-ui: %s socket failed errno=%d", kind, errno);
+      return false;
+    }
+  }
+  ssize_t n;
+  do {
+    n = sendto(fd, data, len, 0, reinterpret_cast<sockaddr *>(&addr),
+               sizeof(addr));
+  } while (n < 0 && errno == EINTR);
+  if (n == static_cast<ssize_t>(len)) return true;
+  if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
+  const int err = n < 0 ? errno : EIO;
+  close(fd);
+  fd = -1;
+  retry_ms = monotonic_ms() + 2000;
+  LOG_ERROR("ps5vol-ui: %s send failed errno=%d; recreating", kind, err);
+  return false;
+}
+
 int g_udp_fd = -1;
 sockaddr_in g_udp_addr{};
 int64_t g_udp_retry_ms = 0;
 
 void send_event(char event) {
-  if (g_udp_fd < 0) {
-    const int64_t now = monotonic_ms();
-    if (now < g_udp_retry_ms) return;
-    g_udp_fd = open_loopback_sender(kEventPort, g_udp_addr);
-    if (g_udp_fd < 0) {
-      g_udp_retry_ms = now + 2000;
-      LOG_ERROR("ps5vol-ui: UDP socket failed errno=%d", errno);
-      return;
-    }
-  }
-  (void)sendto(g_udp_fd, &event, 1, 0,
-               reinterpret_cast<sockaddr *>(&g_udp_addr), sizeof(g_udp_addr));
+  (void)send_loopback_datagram(g_udp_fd, g_udp_addr, kEventPort, g_udp_retry_ms,
+                               &event, 1, "UDP");
 }
 
 int g_raw_fd = -1;
@@ -123,16 +141,6 @@ std::atomic<uint32_t> g_raw_session{0};
  * the primary controller (device index 0) is sent, and only when the
  * supported-button mask changes or the host arms a new capture session. */
 void send_raw_buttons(uint32_t mask) {
-  if (g_raw_fd < 0) {
-    const int64_t now = monotonic_ms();
-    if (now < g_raw_retry_ms) return;
-    g_raw_fd = open_loopback_sender(kRawPort, g_raw_addr);
-    if (g_raw_fd < 0) {
-      g_raw_retry_ms = now + 2000;
-      LOG_ERROR("ps5vol-ui: raw UDP socket failed errno=%d", errno);
-      return;
-    }
-  }
   const uint32_t session = g_raw_session.load(std::memory_order_acquire);
   unsigned char packet[8] = {
       static_cast<unsigned char>(mask & 0xff),
@@ -144,8 +152,8 @@ void send_raw_buttons(uint32_t mask) {
       static_cast<unsigned char>((session >> 16) & 0xff),
       static_cast<unsigned char>((session >> 24) & 0xff),
   };
-  (void)sendto(g_raw_fd, packet, sizeof(packet), 0,
-               reinterpret_cast<sockaddr *>(&g_raw_addr), sizeof(g_raw_addr));
+  (void)send_loopback_datagram(g_raw_fd, g_raw_addr, kRawPort, g_raw_retry_ms,
+                               packet, sizeof(packet), "raw UDP");
 }
 
 /* Press-to-bind capture is armed by the host over UDP when the settings page

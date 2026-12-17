@@ -389,8 +389,10 @@ unsigned g_gen = 0, g_done = 0;
 Want g_want = Want::Restore;
 bool g_running = false, g_busy = false;
 bool g_installed = false, g_marker_initialized = false;
+time_t g_marker_checked_at = 0;
 std::string g_error;
 time_t g_settle_sec = 0;
+constexpr time_t kMarkerRecheckSec = 5;
 
 time_t uptime() {
   timespec ts{};
@@ -417,9 +419,11 @@ void *worker(void *) {
     std::string err = want == Want::On ? add_tile() : restore_tile();
     if (!err.empty()) LOG_WARN("ps5vol: home tile failed: %s", err.c_str());
     const bool installed = access(kMarker, F_OK) == 0;
+    const time_t checked_at = uptime();
     pthread_mutex_lock(&g_mu);
     g_installed = installed;
     g_marker_initialized = true;
+    g_marker_checked_at = checked_at;
     g_done = gen;
     g_error = std::move(err);
   }
@@ -454,9 +458,11 @@ void request(Want want) {
 void home_tile_start(time_t boot_settle_sec) {
   g_settle_sec = boot_settle_sec;
   const bool marker = access(kMarker, F_OK) == 0;
+  const time_t checked_at = uptime();
   pthread_mutex_lock(&g_mu);
   g_installed = marker;
   g_marker_initialized = true;
+  g_marker_checked_at = checked_at;
   pthread_mutex_unlock(&g_mu);
   switch (ps5vol::tile::start_action(marker)) {
   case ps5vol::tile::Start::Restore:
@@ -470,10 +476,12 @@ void home_tile_start(time_t boot_settle_sec) {
 }
 
 HomeTileState home_tile_state() {
+  const time_t now = uptime();
   pthread_mutex_lock(&g_mu);
-  if (!g_marker_initialized) {
+  if (!g_marker_initialized || now - g_marker_checked_at >= kMarkerRecheckSec) {
     g_installed = access(kMarker, F_OK) == 0;
     g_marker_initialized = true;
+    g_marker_checked_at = now;
   }
   /* While busy, the tile is being added/restored (at payload start there is
    * no marker yet). */

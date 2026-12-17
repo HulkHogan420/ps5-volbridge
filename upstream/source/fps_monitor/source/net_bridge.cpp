@@ -72,6 +72,7 @@ constexpr uint16_t kRawPort = 39033;
 constexpr uint16_t kRawControlPort = 39034;
 constexpr int64_t kRawCaptureIdleMs = 2500;
 constexpr int64_t kRawArmRefreshMs = 500;
+constexpr int kRawStartMaxAttempts = 4;
 constexpr uint32_t kRawSupportedMask = ps5vol::kSupportedMask;
 constexpr int kDefaultVolumeStep = 1;
 constexpr int64_t kSyncIdleMs = 1000;
@@ -195,6 +196,7 @@ int64_t g_raw_last_arm_ms = 0;
 uint32_t g_raw_session_id = 0;
 bool g_raw_start_pending = false;
 bool g_raw_fallback_logged = false;
+int g_raw_start_attempts = 0;
 
 /* One persistent unconnected UDP sender for loopback API events/arm packets. */
 pthread_mutex_t g_send_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -923,14 +925,18 @@ void net_bridge_arm_raw_capture(bool start) {
     g_raw_active = false;
     g_raw_start_pending = true;
     g_raw_fallback_logged = false;
+    g_raw_start_attempts = 0;
     g_raw_last_arm_ms = 0;
   }
   const bool need_arm =
       g_raw_last_arm_ms == 0 || now - g_raw_last_arm_ms >= kRawArmRefreshMs;
   if (need_arm) {
-    if (reset || g_raw_start_pending) {
-      /* 'S' + session ID resets/forces a fresh watcher snapshot; keep
-       * resending it until a matching raw packet acknowledges the session. */
+    if (reset ||
+        (g_raw_start_pending && g_raw_start_attempts < kRawStartMaxAttempts)) {
+      /* 'S' + session ID resets/forces a fresh watcher snapshot; retry a
+       * bounded number of times until a raw packet acknowledges the session,
+       * then keep extending the window with 'A' refreshes. */
+      ++g_raw_start_attempts;
       char packet[5];
       ps5vol::encode_raw_start_packet(packet, g_raw_session_id);
       (void)send_loopback_packet(kRawControlPort, packet, sizeof(packet));

@@ -82,6 +82,51 @@ inline bool parse_http_url(const std::string &url, std::string &ip, int &port,
   return true;
 }
 
+/* Decodes an HTTP/1.1 chunked transfer-coded body (trailers ignored). */
+inline bool decode_chunked_body(const std::string &in, std::string &out) {
+  out.clear();
+  size_t pos = 0;
+  while (pos < in.size()) {
+    const size_t line_end = in.find("\r\n", pos);
+    if (line_end == std::string::npos) return false;
+    std::string size_line = in.substr(pos, line_end - pos);
+    const size_t semi = size_line.find(';');
+    if (semi != std::string::npos) size_line.resize(semi);
+    size_t a = 0, b = size_line.size();
+    while (a < b && (size_line[a] == ' ' || size_line[a] == '\t'))
+      ++a;
+    while (b > a && (size_line[b - 1] == ' ' || size_line[b - 1] == '\t'))
+      --b;
+    if (a >= b) return false;
+    size_t chunk = 0;
+    bool ok = true;
+    for (size_t i = a; i < b && ok; ++i) {
+      const char c = size_line[i];
+      int digit = -1;
+      if (c >= '0' && c <= '9')
+        digit = c - '0';
+      else if (c >= 'a' && c <= 'f')
+        digit = c - 'a' + 10;
+      else if (c >= 'A' && c <= 'F')
+        digit = c - 'A' + 10;
+      if (digit < 0 || chunk > (static_cast<size_t>(-1) - (size_t)digit) / 16)
+        ok = false;
+      else
+        chunk = chunk * 16 + (size_t)digit;
+    }
+    if (!ok) return false;
+    pos = line_end + 2;
+    if (chunk == 0) return true;
+    if (chunk > in.size() - pos) return false;
+    out.append(in, pos, chunk);
+    pos += chunk;
+    if (pos + 2 > in.size() || in[pos] != '\r' || in[pos + 1] != '\n')
+      return false;
+    pos += 2;
+  }
+  return false;
+}
+
 inline bool http_status_is_200(const std::string &status_line) {
   const std::string s = trim(status_line);
   if (s.size() < 12 || lower(s.substr(0, 5)) != "http/") return false;

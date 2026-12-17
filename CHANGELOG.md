@@ -5,6 +5,32 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v1.6.9 — Socket recovery and discovery parsing
+
+Hardens watcher UDP send recovery, bounds capture-start retries, and handles
+Content-Length/chunked UPnP description responses.
+
+### Fixed
+- Watcher event/raw UDP sockets now reset with the existing 2-second backoff
+  and a log message when `sendto()` fails with a socket error, instead of
+  keeping a broken descriptor until ShellUI reload.
+- Capture-start retries are capped at four `'S'` attempts; after that the host
+  keeps the capture window alive with `'A'` refresh packets until a raw packet
+  acknowledges the session or legacy/fallback packets arrive.
+- UPnP discovery responses now honor `Content-Length` and decode chunked
+  transfer-coded bodies, avoiding truncated/framed descriptions from servers
+  that do not close immediately.
+- Home-tile marker presence is revalidated every five seconds instead of being
+  cached forever, so external marker removal is reflected in Diagnostics.
+
+### Developer notes
+- Added chunked-body decoding tests (normal, extensions, empty, truncated,
+  invalid size/terminator).
+
+### Notes
+- Reinstall for the host/worker fixes. Reboot (or reload SceShellUI) when
+  convenient to load the embedded watcher socket recovery changes.
+
 ## v1.6.8 — Fallback backoff and final polish
 
 Slows arm retries against missing/legacy control sockets, logs fallback raw

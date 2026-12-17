@@ -32,6 +32,16 @@ int main() {
   assert(loc == "http://10.0.0.2:1234/d");
   assert(!extract_header("HTTP/1.1 200 OK\r\n\r\n", "location", loc));
 
+  std::string body;
+  assert(decode_chunked_body("4\r\nWiki\r\n5\r\npedia\r\n0\r\n\r\n", body));
+  assert(body == "Wikipedia");
+  assert(decode_chunked_body("4;ext=1\r\nWiki\r\n0\r\n\r\n", body));
+  assert(body == "Wiki");
+  assert(decode_chunked_body("0\r\n\r\n", body) && body.empty());
+  assert(!decode_chunked_body("4\r\nWik", body));
+  assert(!decode_chunked_body("zz\r\n", body));
+  assert(!decode_chunked_body("1\r\nA0\r\n\r\n", body));
+
   assert(http_status_is_200("HTTP/1.1 200 OK\r\n"));
   assert(http_status_is_200("HTTP/1.0 200"));
   assert(http_status_is_200("http/1.1 200"));
