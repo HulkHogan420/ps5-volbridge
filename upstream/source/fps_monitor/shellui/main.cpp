@@ -190,6 +190,7 @@ void fallback_raw_capture_always(const char *reason, int value) {
    * nonzero session before switching to continuous streaming. */
   g_raw_session.store(0, std::memory_order_release);
   g_raw_capture_always.store(true, std::memory_order_release);
+  g_raw_capture_active.store(false, std::memory_order_release);
   g_raw_sync_requested.store(true, std::memory_order_release);
   if (g_raw_control_fd >= 0) {
     close(g_raw_control_fd);
@@ -257,7 +258,10 @@ void *raw_capture_thread(void *) {
                                   errno);
       return nullptr;
     }
-    if (!got_packet) continue;
+    if (!got_packet) {
+      usleep(10 * 1000);
+      continue;
+    }
     const bool was_active =
         g_raw_capture_active.load(std::memory_order_relaxed);
     deadline_ms = monotonic_ms() + kRawCaptureMs;

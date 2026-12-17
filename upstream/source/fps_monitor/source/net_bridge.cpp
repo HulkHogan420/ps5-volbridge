@@ -194,6 +194,7 @@ int64_t g_raw_last_learn_ms = 0;
 int64_t g_raw_last_arm_ms = 0;
 uint32_t g_raw_session_id = 0;
 bool g_raw_start_pending = false;
+bool g_raw_fallback_logged = false;
 
 /* One persistent unconnected UDP sender for loopback API events/arm packets. */
 pthread_mutex_t g_send_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -233,10 +234,18 @@ bool send_loopback_packet(uint16_t port, const void *data, size_t len) {
 void update_raw_buttons(uint32_t mask, uint32_t session, bool tagged,
                         int64_t now) {
   mask &= kRawSupportedMask;
+  bool log_fallback = false;
+  const char *fallback_kind = nullptr;
   pthread_mutex_lock(&g_raw_mu);
   if (!ps5vol::raw_session_accepts(g_raw_session_id, session, tagged)) {
     pthread_mutex_unlock(&g_raw_mu);
     return;
+  }
+  if (g_raw_session_id != 0 && !g_raw_fallback_logged &&
+      ((tagged && session == 0) || !tagged)) {
+    g_raw_fallback_logged = true;
+    log_fallback = true;
+    fallback_kind = tagged ? "fallback session-0" : "legacy untagged";
   }
   g_raw_start_pending = false;
   if (mask != 0) {
@@ -251,6 +260,8 @@ void update_raw_buttons(uint32_t mask, uint32_t session, bool tagged,
   }
   g_raw_current = mask;
   pthread_mutex_unlock(&g_raw_mu);
+  if (log_fallback)
+    LOG_WARN("ps5vol-net: raw capture using %s watcher", fallback_kind);
 }
 
 void publish_state() {
@@ -911,24 +922,26 @@ void net_bridge_arm_raw_capture(bool start) {
     g_raw_last_chord = 0;
     g_raw_active = false;
     g_raw_start_pending = true;
+    g_raw_fallback_logged = false;
     g_raw_last_arm_ms = 0;
   }
   const bool need_arm =
       g_raw_last_arm_ms == 0 || now - g_raw_last_arm_ms >= kRawArmRefreshMs;
   if (need_arm) {
-    bool sent;
     if (reset || g_raw_start_pending) {
       /* 'S' + session ID resets/forces a fresh watcher snapshot; keep
        * resending it until a matching raw packet acknowledges the session. */
       char packet[5];
       ps5vol::encode_raw_start_packet(packet, g_raw_session_id);
-      sent = send_loopback_packet(kRawControlPort, packet, sizeof(packet));
+      (void)send_loopback_packet(kRawControlPort, packet, sizeof(packet));
     } else {
       /* 'A' only extends the capture window. */
       const char token = 'A';
-      sent = send_loopback_packet(kRawControlPort, &token, 1);
+      (void)send_loopback_packet(kRawControlPort, &token, 1);
     }
-    g_raw_last_arm_ms = sent ? now : 0;
+    /* Keep retries at the arm-refresh cadence even if a send failed, so a
+     * closed legacy control port does not cause 10 Hz socket churn. */
+    g_raw_last_arm_ms = now;
   }
   g_raw_last_learn_ms = now;
   pthread_mutex_unlock(&g_raw_mu);

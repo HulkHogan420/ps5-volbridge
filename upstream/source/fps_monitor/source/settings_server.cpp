@@ -382,6 +382,13 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     });
   }
 
+  function apiOkJson(r) {
+    return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }).then(function (j) {
+      if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
+      return j;
+    });
+  }
+
   function setConfigBusy(busy) {
     configBusy = busy;
     ipEl.disabled = busy;
@@ -471,10 +478,8 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     ++stateEpoch;
     apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
       if (!r.ok) {
-        return r.json().catch(function () { return {}; }).then(function (j) {
-          if (r.status === 401) throw new Error('Incorrect PIN.');
-          throw new Error(j.error || ('HTTP ' + r.status));
-        });
+        if (r.status === 401) throw new Error('Incorrect PIN.');
+        return apiJsonError(r);
       }
       return r.json();
     }).then(function () {
@@ -691,12 +696,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
         new_pin: data.newPin || '',
         clear_pin: data.clearPin ? '1' : ''
       }).toString()
-    }).then(function (r) {
-      return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }).then(function (j) {
-        if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
-        return j;
-      });
-    });
+    }).then(apiOkJson);
   }
 
   function applySavedUi(data) {
@@ -820,12 +820,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ action: action }).toString()
-    }).then(function (r) {
-      return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }).then(function (j) {
-        if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
-        return j;
-      });
-    }).then(function () {
+    }).then(apiOkJson).then(function () {
       showMsg(label + ' sent.', 'good');
       setTimeout(function () { load(false); }, 500);
     }).catch(function (e) {

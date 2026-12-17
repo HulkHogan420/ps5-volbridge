@@ -4,7 +4,7 @@ This project touches shell internals and Sony's app installer, so the honest
 answer is: **one configuration is tested, and everything else is untested until
 someone reports it**. This page records what was actually verified on hardware.
 
-Tested with **v1.2.0 / v1.3.0**, the **v1.4.0 / v1.5.0** host/API, and the **v1.6.0 through v1.6.7** host/API unless noted otherwise. The watcher shares the controller button table and UDP protocol across these versions and was reloaded after a SceShellUI restart during testing; the v1.6.3–v1.6.7 lock-free/lazy-timestamp hook fast path, capture-gated raw streaming, forced capture-start snapshot, raw session-ID tagging and fallback reset are host-tested and await a reboot or SceShellUI reload on console.
+Tested with **v1.2.0 / v1.3.0**, the **v1.4.0 / v1.5.0** host/API, and the **v1.6.0 through v1.6.8** host/API unless noted otherwise. The watcher shares the controller button table and UDP protocol across these versions and was reloaded after a SceShellUI restart during testing; the v1.6.3–v1.6.8 lock-free/lazy-timestamp hook fast path, capture-gated raw streaming, forced capture-start snapshot, raw session-ID tagging and fallback reset are host-tested and await a reboot or SceShellUI reload on console.
 
 ## Verified configuration
 

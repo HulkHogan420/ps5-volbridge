@@ -5,6 +5,32 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v1.6.8 — Fallback backoff and final polish
+
+Slows arm retries against missing/legacy control sockets, logs fallback raw
+capture once per session, and tightens diagnostics and page error handling.
+
+### Fixed
+- Failed raw-capture control sends now retry at the 500 ms arm-refresh cadence
+  instead of resetting the timer to zero (which caused 100 ms socket churn
+  against legacy watchers or closed control ports).
+- Raw capture logs once per capture session when a legacy untagged watcher or
+  explicit session-0 fallback watcher is used, making silent protocol fallback
+  visible in Diagnostics.
+- Watcher control drain avoids spinning on spurious readable events and clears
+  the active flag when entering continuous fallback streaming.
+- Runtime status treats a failed process-name lookup for the cached PID as
+  unknown and falls back to a full process scan instead of trusting the PID.
+- Settings page save/volume/unlock error paths share the JSON error helpers.
+
+### Developer notes
+- Existing raw-capture helper tests and page behavior tests cover the shared
+  acceptance and error-handling paths.
+
+### Notes
+- Reinstall for the host/page fixes. Reboot (or reload SceShellUI) when
+  convenient to load the embedded watcher fallback polish.
+
 ## v1.6.7 — Raw session ordering and fallback fixes
 
 Hardens the raw-capture session handshake and removes the steady-state full

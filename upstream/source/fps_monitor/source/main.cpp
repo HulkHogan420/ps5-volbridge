@@ -346,7 +346,7 @@ void runtime_status_refresh() {
   bool shell_alive = false;
   if (shell_pid > 1 && onion_proc_is_alive(shell_pid)) {
     char proc_name[64] = {};
-    shell_alive = sceKernelGetProcessName(shell_pid, proc_name) < 0 ||
+    shell_alive = sceKernelGetProcessName(shell_pid, proc_name) >= 0 &&
                   strcmp(proc_name, "SceShellUI") == 0;
   }
   if (!shell_alive) {
