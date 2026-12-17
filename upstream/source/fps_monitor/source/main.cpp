@@ -341,13 +341,23 @@ void maybe_notify_ready() {
 namespace ps5vol {
 
 void runtime_status_refresh() {
-  const int shell_pid = (int)onion_find_pid("SceShellUI");
+  const uint64_t previous = g_cached_runtime.load(std::memory_order_relaxed);
+  int shell_pid = static_cast<int>(static_cast<int32_t>(previous >> 32));
+  bool shell_alive = false;
+  if (shell_pid > 1 && onion_proc_is_alive(shell_pid)) {
+    char proc_name[64] = {};
+    shell_alive = sceKernelGetProcessName(shell_pid, proc_name) < 0 ||
+                  strcmp(proc_name, "SceShellUI") == 0;
+  }
+  if (!shell_alive) {
+    shell_pid = (int)onion_find_pid("SceShellUI");
+    shell_alive = shell_pid > 1;
+  }
   int watcher_pid = 0;
   pid_t raw_watcher_pid = -1;
   if (onion_ready_read_pid(kShellUiMarker, &raw_watcher_pid))
     watcher_pid = (int)raw_watcher_pid;
-  const bool online = shell_pid > 1 && watcher_pid == shell_pid &&
-                      onion_proc_is_alive(watcher_pid);
+  const bool online = shell_alive && watcher_pid == shell_pid;
   g_cached_runtime.store(pack_runtime_status(shell_pid, watcher_pid, online),
                          std::memory_order_release);
 }

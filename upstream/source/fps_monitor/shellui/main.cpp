@@ -13,6 +13,7 @@
 #include "config_util.hpp"
 #include "defs.h"
 #include "external_symbols.hpp"
+#include "raw_capture_util.hpp"
 #include "vol_watcher.hpp"
 
 #include <onion/detour.h>
@@ -175,6 +176,7 @@ bool init_raw_capture_control() {
     errno = err;
   }
   g_raw_capture_always.store(true, std::memory_order_release);
+  g_raw_sync_requested.store(true, std::memory_order_release);
   LOG_WARN("ps5vol-ui: raw capture control bind failed errno=%d; "
            "streaming raw buttons continuously",
            errno);
@@ -184,7 +186,11 @@ bool init_raw_capture_control() {
 void fallback_raw_capture_always(const char *reason, int value) {
   LOG_WARN("ps5vol-ui: %s %d; streaming raw buttons continuously", reason,
            value);
+  /* Session 0 is the host's explicit legacy/fallback path, so reset any old
+   * nonzero session before switching to continuous streaming. */
+  g_raw_session.store(0, std::memory_order_release);
   g_raw_capture_always.store(true, std::memory_order_release);
+  g_raw_sync_requested.store(true, std::memory_order_release);
   if (g_raw_control_fd >= 0) {
     close(g_raw_control_fd);
     g_raw_control_fd = -1;
@@ -233,18 +239,10 @@ void *raw_capture_thread(void *) {
         got_packet = true;
         if (buf[0] == 'S') {
           force_sync = true;
-          if (n >= 5) {
-            const uint32_t session =
-                static_cast<uint32_t>(static_cast<unsigned char>(buf[1])) |
-                (static_cast<uint32_t>(static_cast<unsigned char>(buf[2]))
-                 << 8) |
-                (static_cast<uint32_t>(static_cast<unsigned char>(buf[3]))
-                 << 16) |
-                (static_cast<uint32_t>(static_cast<unsigned char>(buf[4]))
-                 << 24);
-            if (session != 0)
-              g_raw_session.store(session, std::memory_order_release);
-          }
+          const uint32_t session =
+              ps5vol::decode_raw_start_session(buf, static_cast<size_t>(n));
+          if (session != 0)
+            g_raw_session.store(session, std::memory_order_release);
         }
         continue;
       }

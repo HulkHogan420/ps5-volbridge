@@ -57,6 +57,7 @@ jobs:
             upstream/source/fps_monitor/common/button_table.hpp \
             upstream/source/fps_monitor/common/settings_util.hpp \
             upstream/source/fps_monitor/common/config_util.hpp \
+            upstream/source/fps_monitor/common/raw_capture_util.hpp \
             upstream/source/fps_monitor/shellui/main.cpp \
             upstream/source/fps_monitor/shellui/vol_watcher.hpp \
             upstream/source/fps_monitor/source/main.cpp \
@@ -76,6 +77,7 @@ jobs:
             tests/pad_test.cpp \
             tests/button_table_test.cpp \
             tests/settings_util_test.cpp \
+            tests/raw_capture_util_test.cpp \
             tests/config_util_test.cpp \
             tests/discover_util_test.cpp \
             tests/settings_server_test.cpp \

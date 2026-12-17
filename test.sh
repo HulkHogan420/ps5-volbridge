@@ -31,6 +31,11 @@ cd "${ROOT}"
 
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
   -I upstream/source/fps_monitor/common \
+  tests/raw_capture_util_test.cpp -o "${TMP_DIR}/raw_capture_util_test"
+"${TMP_DIR}/raw_capture_util_test"
+
+"${CXX}" -std=c++20 -Wall -Wextra -Werror \
+  -I upstream/source/fps_monitor/common \
   -I upstream/source/fps_monitor/source \
   tests/config_util_test.cpp -o "${TMP_DIR}/config_util_test"
 "${TMP_DIR}/config_util_test"

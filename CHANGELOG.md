@@ -5,6 +5,40 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v1.6.7 — Raw session ordering and fallback fixes
+
+Hardens the raw-capture session handshake and removes the steady-state full
+process scan from runtime diagnostics.
+
+### Fixed
+- Watcher control-error fallback now resets its raw session tag to `0` (the
+  host's explicit fallback/legacy path) and requests an immediate snapshot, so
+  continuous fallback streaming is accepted after earlier sessioned captures.
+- Host session allocation and the `'S'` start control packet are now serialized
+  under the raw-state lock, preventing concurrent start requests from sending
+  session IDs out of order. The host keeps resending the start packet until the
+  watcher acknowledges the session with a raw snapshot (or a legacy/fallback
+  packet arrives), covering dropped or failed start packets.
+- Raw packet handling now passes an explicit legacy/tagged flag into the
+  session filter, clarified in a shared testable helper
+  (`common/raw_capture_util.hpp`).
+- Config/Test/Logs fetch paths reuse the shared JSON error parser.
+
+### Performance
+- Runtime status refresh checks the cached SceShellUI PID with PID-specific
+  liveness/process-name checks before falling back to a full process-list scan,
+  avoiding a sysctl process snapshot every second while the ShellUI is stable.
+
+### Developer notes
+- Added `raw_capture_util_test.cpp` for session wrap, legacy/fallback/sessioned
+  acceptance, and start-packet encoding/decoding; wired into `test.sh` and the
+  CI formatting list.
+
+### Notes
+- Reinstall for the host/worker fixes. Reboot (or reload SceShellUI) when
+  convenient to load the embedded watcher fallback/session behavior; older
+  loaded watchers remain compatible with the v1.6.7 host.
+
 ## v1.6.6 — Capture session tags and diagnostics polish
 
 Finishes the remaining capture-session and locked-page edge cases and reduces

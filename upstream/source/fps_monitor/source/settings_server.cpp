@@ -536,11 +536,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
           pinMsg.textContent = 'Too many PIN attempts; wait a few seconds and try again.';
         return null;
       }
-      if (!r.ok) {
-        return r.json().catch(function () { return {}; }).then(function (j) {
-          throw new Error(j.error || ('HTTP ' + r.status));
-        });
-      }
+      if (!r.ok) return apiJsonError(r);
       return r.json();
     }).then(function (j) {
       if (epoch !== stateEpoch || !j) return;
@@ -778,11 +774,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
       var started = Date.now();
       function pollTest() {
         apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
-          if (!r.ok) {
-            return r.json().catch(function () { return {}; }).then(function (j) {
-              throw new Error(j.error || ('HTTP ' + r.status));
-            });
-          }
+          if (!r.ok) return apiJsonError(r);
           return r.json();
         }).then(function (j) {
           var appliedIp = typeof j.applied_wiim_ip === 'string' ?
@@ -849,11 +841,7 @@ code { background: #0e131a; border: 1px solid var(--line); padding: 1px 5px; bor
     logsBtn.disabled = true;
     logsRefreshBtn.disabled = true;
     apiFetch('/api/logs', { cache: 'no-store' }).then(function (r) {
-      if (!r.ok) {
-        return r.json().catch(function () { return {}; }).then(function (j) {
-          throw new Error(j.error || ('HTTP ' + r.status));
-        });
-      }
+      if (!r.ok) return apiJsonError(r);
       return r.json();
     }).then(function (j) {
       var text = '== volbridge.log ==\n' + (j.host || '(empty)') +
