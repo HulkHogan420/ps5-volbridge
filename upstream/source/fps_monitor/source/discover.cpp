@@ -122,25 +122,31 @@ bool http_get_body(const std::string &ip, int port, const std::string &path,
   bool ok = send_all(fd, request, deadline);
   std::string raw;
   char buf[4096];
-  const auto response_complete = [&]() -> bool {
-    const size_t header_end = raw.find("\r\n\r\n");
-    if (header_end == std::string::npos) return false;
-    const std::string headers = raw.substr(0, header_end);
-    std::string te;
-    if (extract_header(headers, "transfer-encoding", te) &&
-        ps5vol::discover::lower(te).find("chunked") != std::string::npos) {
-      return raw.find("\r\n0\r\n\r\n", header_end + 4) != std::string::npos;
-    }
-    std::string cl;
-    size_t want = 0;
-    if (extract_header(headers, "content-length", cl) &&
-        ps5vol::web::parse_content_length(cl, &want)) {
-      return raw.size() >= header_end + 4 + want;
-    }
-    return false;
-  };
+  ps5vol::discover::HttpResponseHead head;
+  bool head_parsed = false;
   while (ok) {
-    if (response_complete()) break;
+    if (!head_parsed) {
+      const ps5vol::discover::HttpParseStatus hs =
+          ps5vol::discover::parse_http_response_head(raw, head);
+      if (hs == ps5vol::discover::HttpParseStatus::Invalid) {
+        ok = false;
+        break;
+      }
+      if (hs == ps5vol::discover::HttpParseStatus::Ok) head_parsed = true;
+    }
+    if (head_parsed && !head.needs_eof) {
+      if (head.chunked) {
+        const ps5vol::discover::ChunkedStatus cs =
+            ps5vol::discover::parse_chunked_body(raw.substr(head.body_offset));
+        if (cs == ps5vol::discover::ChunkedStatus::Complete) break;
+        if (cs == ps5vol::discover::ChunkedStatus::Invalid) {
+          ok = false;
+          break;
+        }
+      } else if (raw.size() - head.body_offset >= head.content_length) {
+        break;
+      }
+    }
     if (raw.size() > max_bytes + 8192) break;
     const ssize_t n = recv(fd, buf, sizeof(buf), 0);
     if (n > 0) {
@@ -157,29 +163,11 @@ bool http_get_body(const std::string &ip, int port, const std::string &path,
   }
   close(fd);
   if (!ok || raw.empty()) return false;
-  const size_t header_end = raw.find("\r\n\r\n");
-  if (header_end == std::string::npos) return false;
-  const size_t first_eol = raw.find('\n');
-  const std::string status =
-      first_eol == std::string::npos ? raw : raw.substr(0, first_eol);
-  if (!http_status_is_200(status)) return false;
-  const std::string headers = raw.substr(0, header_end);
-  const std::string raw_body = raw.substr(header_end + 4);
-  std::string te;
-  if (extract_header(headers, "transfer-encoding", te) &&
-      ps5vol::discover::lower(te).find("chunked") != std::string::npos) {
-    if (!decode_chunked_body(raw_body, body)) return false;
-  } else {
-    std::string cl;
-    size_t want = 0;
-    if (extract_header(headers, "content-length", cl) &&
-        ps5vol::web::parse_content_length(cl, &want)) {
-      if (raw_body.size() < want) return false;
-      body = raw_body.substr(0, want);
-    } else {
-      body = raw_body;
-    }
-  }
+  std::string decoded;
+  if (ps5vol::discover::evaluate_http_response(raw, &decoded) !=
+      ps5vol::discover::HttpParseStatus::Ok)
+    return false;
+  body = std::move(decoded);
   if (body.size() > max_bytes) body.resize(max_bytes);
   return true;
 }

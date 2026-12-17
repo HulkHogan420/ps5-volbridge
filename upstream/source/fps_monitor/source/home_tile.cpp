@@ -12,6 +12,8 @@
  * shortcut: no app.db reads or writes (ps5upload checks, hides and sweeps the
  * tile's app.db rows): a tile Sony refuses to uninstall stays on the home
  * screen until the user deletes it there; port that sweep if users report it.
+ * Deleting the tile on the home screen is detected best-effort through the
+ * staged title artifacts (the marker under /data/ps5vol/tile may survive).
  */
 #include "home_tile.hpp"
 
@@ -355,11 +357,35 @@ std::string add_tile() {
   return "";
 }
 
+/* open() follows effective credentials (unlike access(), which checks the
+ * real UID and can reject /user/app paths on the console payload sandbox). */
+bool file_present(const char *path) {
+  const int fd = open(path, O_RDONLY);
+  if (fd < 0) return false;
+  close(fd);
+  return true;
+}
+
+/* Best-effort check that Sony still has the staged title artifacts (not just
+ * our marker): deleting the tile on the home screen removes these even if
+ * the marker file under /data/ps5vol/tile is left behind. */
+bool tile_artifacts_present() {
+  return file_present(TILE_USER_APP "/sce_sys/param.json") &&
+         file_present(TILE_APPMETA "/param.json");
+}
+
+bool tile_installed_now() {
+  return file_present(kMarker) && tile_artifacts_present();
+}
+
 /* After a reboot: Sony still has the title, only the bind is gone. */
 std::string restore_tile() {
   const int changed = sync_files(kTileFiles);
   if (changed < 0) return "could not write the tile files";
-  switch (ps5vol::tile::startup_plan(changed > 0, mount_live())) {
+  /* If the staged title files are gone, the tile was removed outside this
+   * process; register it again instead of only re-mounting the nullfs. */
+  const bool needs_register = changed > 0 || !tile_artifacts_present();
+  switch (ps5vol::tile::startup_plan(needs_register, mount_live())) {
   case ps5vol::tile::Startup::None:
     LOG_DEBUG("ps5vol: home tile already bound this boot");
     return "";
@@ -418,7 +444,7 @@ void *worker(void *) {
              want == Want::On ? "adding" : "restoring after start");
     std::string err = want == Want::On ? add_tile() : restore_tile();
     if (!err.empty()) LOG_WARN("ps5vol: home tile failed: %s", err.c_str());
-    const bool installed = access(kMarker, F_OK) == 0;
+    const bool installed = tile_installed_now();
     const time_t checked_at = uptime();
     pthread_mutex_lock(&g_mu);
     g_installed = installed;
@@ -457,14 +483,14 @@ void request(Want want) {
 
 void home_tile_start(time_t boot_settle_sec) {
   g_settle_sec = boot_settle_sec;
-  const bool marker = access(kMarker, F_OK) == 0;
+  const bool installed = tile_installed_now();
   const time_t checked_at = uptime();
   pthread_mutex_lock(&g_mu);
-  g_installed = marker;
+  g_installed = installed;
   g_marker_initialized = true;
   g_marker_checked_at = checked_at;
   pthread_mutex_unlock(&g_mu);
-  switch (ps5vol::tile::start_action(marker)) {
+  switch (ps5vol::tile::start_action(installed)) {
   case ps5vol::tile::Start::Restore:
     request(Want::Restore);
     break;
@@ -479,7 +505,7 @@ HomeTileState home_tile_state() {
   const time_t now = uptime();
   pthread_mutex_lock(&g_mu);
   if (!g_marker_initialized || now - g_marker_checked_at >= kMarkerRecheckSec) {
-    g_installed = access(kMarker, F_OK) == 0;
+    g_installed = tile_installed_now();
     g_marker_initialized = true;
     g_marker_checked_at = now;
   }

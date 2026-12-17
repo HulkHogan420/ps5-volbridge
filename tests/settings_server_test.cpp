@@ -343,7 +343,16 @@ int main() {
   assert(text.find("volume_step=5\n") != std::string::npos);
   assert(text.find("control_modifier=l1+r1\n") != std::string::npos);
   assert(text.find("control_axis=dpad\n") != std::string::npos);
-  assert(text.find("settings_pin=secret1\n") != std::string::npos);
+  assert(text.find("settings_pin=secret1") == std::string::npos);
+  assert(text.find("settings_pin_hash=pbkdf2-sha256$") != std::string::npos);
+  {
+    const ps5vol::web::ConfigValues saved =
+        ps5vol::web::parse_config_text(text);
+    assert(saved.settings_pin.empty());
+    assert(saved.has_pin());
+    assert(ps5vol::web::verify_config_pin(saved, "secret1"));
+    assert(!ps5vol::web::verify_config_pin(saved, "wrong"));
+  }
   struct stat st {};
   assert(stat(cfg.c_str(), &st) == 0);
   assert((st.st_mode & 0777) == 0600);
@@ -505,6 +514,35 @@ int main() {
          r.body.find("\"ip\":\"192.168.1.50\"") != std::string::npos);
   assert(request(port, "GET", "/missing").status == 404);
   assert(request(port, "PUT", "/api/config").status == 405);
+
+  // A legacy plaintext PIN still unlocks the page and is migrated to a salted
+  // hash on the next config save.
+  write_file(cfg, "# legacy config\n"
+                  "wiim_ip=192.168.1.60\n"
+                  "volume_step=5\n"
+                  "wiim_scheme=http\n"
+                  "control_modifier=l1+r1\n"
+                  "control_axis=dpad\n"
+                  "settings_pin=legacy1\n");
+  assert(request(port, "GET", "/api/config").status == 401);
+  r = request(port, "GET", "/api/config", "", "DEFAULT",
+              "X-PS5Vol-Pin: legacy1\r\n");
+  assert(r.status == 200 &&
+         r.body.find("\"pin_set\":true") != std::string::npos);
+  r = request(port, "POST", "/api/config",
+              "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5"
+              "&control_modifier=l1%2Br1&control_axis=dpad",
+              "DEFAULT", "X-PS5Vol-Pin: legacy1\r\n");
+  assert(r.status == 200);
+  const std::string migrated = read_file(cfg);
+  assert(migrated.find("# legacy config\n") == 0);
+  assert(migrated.find("settings_pin=legacy1") == std::string::npos);
+  assert(migrated.find("settings_pin_hash=pbkdf2-sha256$") !=
+         std::string::npos);
+  assert(request(port, "GET", "/api/config").status == 401);
+  r = request(port, "GET", "/api/config", "", "DEFAULT",
+              "X-PS5Vol-Pin: legacy1\r\n");
+  assert(r.status == 200);
 
   unlink(cfg.c_str());
   rmdir(dir_path.c_str());

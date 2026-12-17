@@ -1003,7 +1003,6 @@ using ps5vol::canonical_modifier;
 using ps5vol::modifier_conflicts_with_axis;
 using ps5vol::web::ConfigReadStatus;
 using ps5vol::web::ConfigValues;
-using ps5vol::web::constant_time_equal;
 using ps5vol::web::form_get;
 using ps5vol::web::header_count;
 using ps5vol::web::header_value;
@@ -1018,6 +1017,7 @@ using ps5vol::web::trim_string;
 using ps5vol::web::url_decode;
 using ps5vol::web::valid_pin;
 using ps5vol::web::valid_unicast_ipv4;
+using ps5vol::web::verify_config_pin;
 
 void invalidate_config_cache() {
   pthread_mutex_lock(&g_config_cache_mu);
@@ -1088,9 +1088,7 @@ ConfigReadStatus load_config_values(ConfigValues &out,
   return status;
 }
 
-bool write_config(const std::string &ip, int step, const std::string &scheme,
-                  const std::string &modifier, const std::string &axis,
-                  const std::string &pin) {
+bool write_config_values(const ConfigValues &values) {
   const std::string path = config_path();
   const size_t slash = path.rfind('/');
   const std::string dir =
@@ -1103,13 +1101,6 @@ bool write_config(const std::string &ip, int step, const std::string &scheme,
     return false;
   if (status == ConfigReadStatus::Missing) existing.clear();
 
-  ConfigValues values;
-  values.wiim_ip = ip;
-  values.volume_step = step;
-  values.wiim_scheme = scheme;
-  values.control_modifier = modifier;
-  values.control_axis = axis;
-  values.settings_pin = pin;
   const std::string out = render_config(existing, values);
   if (out.size() > ps5vol::web::kConfigMaxBytes) return false;
 
@@ -1154,6 +1145,63 @@ bool write_config(const std::string &ip, int step, const std::string &scheme,
   return true;
 }
 
+bool write_config(const std::string &ip, int step, const std::string &scheme,
+                  const std::string &modifier, const std::string &axis,
+                  const std::string &pin_hash) {
+  ConfigValues values;
+  values.wiim_ip = ip;
+  values.volume_step = step;
+  values.wiim_scheme = scheme;
+  values.control_modifier = modifier;
+  values.control_axis = axis;
+  values.settings_pin_hash = pin_hash;
+  return write_config_values(values);
+}
+
+bool random_pin_salt(uint8_t salt[ps5vol::web::kPinSaltBytes]) {
+  const int fd = open("/dev/urandom", O_RDONLY);
+  if (fd < 0) return false;
+  size_t got = 0;
+  while (got < ps5vol::web::kPinSaltBytes) {
+    const ssize_t n = read(fd, salt + got, ps5vol::web::kPinSaltBytes - got);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) break;
+    got += static_cast<size_t>(n);
+  }
+  close(fd);
+  return got == ps5vol::web::kPinSaltBytes;
+}
+
+bool make_pin_hash(const std::string &pin, std::string &out) {
+  uint8_t salt[ps5vol::web::kPinSaltBytes] = {};
+  if (!random_pin_salt(salt)) return false;
+  out =
+      ps5vol::web::encode_pin_hash(pin, salt, ps5vol::web::kPinHashIterations);
+  return true;
+}
+
+void migrate_legacy_pin() {
+  const std::string path = config_path();
+  std::string text;
+  if (read_config_file(path, text) != ConfigReadStatus::Ok) return;
+  const ConfigValues parsed = parse_config_text(text);
+  if (!parsed.settings_pin_hash.empty() || parsed.settings_pin.empty()) return;
+  std::string hash;
+  if (!make_pin_hash(parsed.settings_pin, hash)) {
+    LOG_WARN("ps5vol-web: could not hash legacy PIN; keeping it until the "
+             "next config save");
+    return;
+  }
+  ConfigValues updated = parsed;
+  updated.settings_pin_hash = hash;
+  updated.settings_pin.clear();
+  if (!write_config_values(updated)) {
+    LOG_WARN("ps5vol-web: could not migrate legacy PIN to a salted hash");
+    return;
+  }
+  LOG_INFO("ps5vol-web: migrated settings PIN to a salted hash");
+}
+
 void respond_config(int fd, const ConfigValues &cfg) {
   NetBridgeState s{};
   net_bridge_get_state(&s);
@@ -1181,9 +1229,8 @@ void respond_config(int fd, const ConfigValues &cfg) {
            ps5vol::kVersion, config_ip.c_str(), cfg.wiim_scheme.c_str(),
            cfg.volume_step, applied_ip.c_str(), applied_scheme.c_str(),
            applied_step, cfg.control_modifier.c_str(), cfg.control_axis.c_str(),
-           cfg.settings_pin.empty() ? "false" : "true",
-           synced ? "true" : "false", synced ? s.volume : -1,
-           (synced && s.mute) ? "true" : "false",
+           cfg.has_pin() ? "true" : "false", synced ? "true" : "false",
+           synced ? s.volume : -1, (synced && s.mute) ? "true" : "false",
            synced ? s.last_sync_age_ms : -1LL,
            rt.watcher_online ? "true" : "false", rt.watcher_pid, rt.shell_pid,
            rt.inject_failures, rt.inject_gave_up ? "true" : "false",
@@ -1371,24 +1418,33 @@ void handle_post_config(int fd, const std::string &body) {
   }
 
   /* Optional PIN changes: clear_pin=1 removes it; a non-empty new_pin sets
-   * it; otherwise the current value is kept. */
-  std::string pin = current.settings_pin;
+   * it; otherwise the current value is kept (hashing a legacy plaintext PIN
+   * during this save). Only the salted hash is written to config.ini. */
+  std::string pin_hash = current.settings_pin_hash;
   std::string clear_pin, new_pin;
   const bool cleared =
       form_get(body, "clear_pin", clear_pin) &&
       (clear_pin == "1" || clear_pin == "true" || clear_pin == "on");
   if (cleared) {
-    pin.clear();
+    pin_hash.clear();
   } else if (form_get(body, "new_pin", new_pin) && !new_pin.empty()) {
     if (!valid_pin(new_pin)) {
       respond_error(fd, 400,
                     "new_pin must be 4-64 visible characters without spaces");
       return;
     }
-    pin = new_pin;
+    if (!make_pin_hash(new_pin, pin_hash)) {
+      respond_error(fd, 500, "could not generate a PIN salt");
+      return;
+    }
+  } else if (pin_hash.empty() && !current.settings_pin.empty()) {
+    if (!make_pin_hash(current.settings_pin, pin_hash)) {
+      respond_error(fd, 500, "could not generate a PIN salt");
+      return;
+    }
   }
 
-  if (!write_config(ip, (int)step, scheme, modifier, axis, pin)) {
+  if (!write_config(ip, (int)step, scheme, modifier, axis, pin_hash)) {
     respond_error(fd, 500, "could not write config.ini");
     return;
   }
@@ -1396,7 +1452,7 @@ void handle_post_config(int fd, const std::string &body) {
   LOG_INFO("ps5vol-web: config saved (wiim=%s://%s, volume_step=%ld, "
            "modifier=%s, axis=%s, pin_set=%s)",
            scheme.c_str(), ip.c_str(), step, modifier.c_str(), axis.c_str(),
-           pin.empty() ? "no" : "yes");
+           pin_hash.empty() ? "no" : "yes");
   respond_json(fd, 200, "{\"ok\":true}");
 }
 
@@ -1659,7 +1715,7 @@ void handle_connection(int fd) {
                         : "could not read config.ini");
       return;
     }
-    if (!api_cfg.settings_pin.empty()) {
+    if (api_cfg.has_pin()) {
       if (header_count(buf, header_end, "X-PS5Vol-Pin") > 1) {
         respond_error(fd, 400, "duplicate PIN header");
         return;
@@ -1672,8 +1728,7 @@ void handle_connection(int fd) {
       std::string supplied_pin;
       const bool supplied =
           header_value(buf, header_end, "X-PS5Vol-Pin", supplied_pin);
-      if (!supplied ||
-          !constant_time_equal(supplied_pin, api_cfg.settings_pin)) {
+      if (!supplied || !verify_config_pin(api_cfg, supplied_pin)) {
         if (supplied && !supplied_pin.empty()) pin_record_failure(peer_ip, now);
         respond_error(fd, 401, "PIN required");
         return;
@@ -1842,6 +1897,7 @@ void *server_thread(void *) {
 
 int settings_server_start(void) {
   g_page_cache = build_page();
+  migrate_legacy_pin();
 #ifdef PS5VOL_HOST_TESTS
   const char *port_env = getenv("PS5VOL_SETTINGS_PORT");
   if (port_env && *port_env) {

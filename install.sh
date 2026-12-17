@@ -6,7 +6,8 @@
 # local/volbridge to Payload Manager's boot autoload list.
 #
 # Uninstall: removes local/volbridge from autoload and deletes the stored
-# payload from Payload Manager. See the README for cleaning up the Media tile.
+# payload from Payload Manager. --purge also asks ps5upload to remove the
+# console data folders. See the README for cleaning up the Media tile.
 #
 # Requirements on this computer: python3, a reachable ps5upload engine
 # (default http://127.0.0.1:19113), and curl (plus sha256sum/shasum) when
@@ -19,21 +20,23 @@ ENGINE="${PS5UPLOAD_URL:-http://127.0.0.1:19113}"
 VERSION="${PS5VOL_VERSION:-latest}"
 FILE=""
 MODE="install"
+PURGE=0
 ALLOW_UNVERIFIED=0
 
 usage() {
   cat <<'EOF'
 Usage: ./install.sh --host <PS5_IP> [options]
-       ./install.sh --host <PS5_IP> --uninstall
+       ./install.sh --host <PS5_IP> --uninstall [--purge]
 
 Options:
   --host <ip>        PS5 LAN address (or set PS5_HOST)
   --engine <url>     ps5upload engine URL (or set PS5UPLOAD_URL)
                      default: http://127.0.0.1:19113
-  --version <tag>    Release tag to download, e.g. v1.6.9 (default: latest)
+  --version <tag>    Release tag to download, e.g. v1.6.10 (default: latest)
   --file <path>      Install a local volbridge.elf instead of downloading
   --allow-unverified Download without SHA-256 verification (not recommended)
   --uninstall        Remove local/volbridge from autoload and Payload Manager
+  --purge            With --uninstall: also remove console data and tile files
   -h, --help         Show this help
 
 After installing, reboot the PS5, wait about two minutes, then open the PS5
@@ -55,12 +58,14 @@ while [[ $# -gt 0 ]]; do
     --file) [[ $# -ge 2 ]] || die "--file needs a value"; FILE="$2"; shift 2 ;;
     --allow-unverified) ALLOW_UNVERIFIED=1; shift ;;
     --uninstall) MODE="uninstall"; shift ;;
+    --purge) PURGE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "[install] unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
 
 [[ -n "$HOST" ]] || { usage >&2; die "missing --host <PS5_IP> (or PS5_HOST)"; }
+[[ "$MODE" == "uninstall" || "$PURGE" == "0" ]] || die "--purge requires --uninstall"
 command -v python3 >/dev/null 2>&1 || die "python3 is required"
 ENGINE="${ENGINE%/}"
 
@@ -113,7 +118,7 @@ else
   echo "[uninstall] removing PS5 Volume Bridge from Payload Manager on ${HOST} via ${ENGINE}..."
 fi
 
-python3 - "$MODE" "$ENGINE" "$HOST" "$FILE" <<'PY'
+python3 - "$MODE" "$ENGINE" "$HOST" "$FILE" "$PURGE" <<'PY'
 import json
 import sys
 import urllib.error
@@ -121,6 +126,7 @@ import urllib.parse
 import urllib.request
 
 mode, engine, host, path = sys.argv[1], sys.argv[2].rstrip("/"), sys.argv[3], sys.argv[4]
+purge = len(sys.argv) > 5 and sys.argv[5] == "1"
 
 # Local engine calls must never go through HTTP(S)_PROXY from the environment.
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -182,6 +188,32 @@ if mode == "uninstall":
                   "payload: %s" % json.dumps(answer)[:200])
     except SystemExit as e:
         print("[uninstall] note: stored payload was not removed (%s)" % e)
+    if purge:
+        purge_paths = [
+            "/data/ps5vol",
+            "/user/app/VOLB00001",
+            "/user/appmeta/VOLB00001",
+        ]
+        failed = []
+        for purge_path in purge_paths:
+            try:
+                answer = request(
+                    "POST", "/api/ps5/fs/delete",
+                    json.dumps({"host": host, "path": purge_path}).encode("utf-8"),
+                    {"Content-Type": "application/json"})
+                if answer.get("ok"):
+                    print("[uninstall] purged %s" % purge_path)
+                else:
+                    print("[uninstall] note: could not purge %s: %s"
+                          % (purge_path, json.dumps(answer)[:200]))
+                    failed.append(purge_path)
+            except SystemExit as e:
+                print("[uninstall] note: could not purge %s (%s)" % (purge_path, e))
+                failed.append(purge_path)
+        if failed:
+            print("[uninstall] purge incomplete; reboot the PS5 and run "
+                  "./install.sh --host %s --uninstall --purge again" % host)
+            sys.exit(1)
     print("[uninstall] done")
     sys.exit(0)
 
@@ -224,7 +256,17 @@ print("[install] done")
 PY
 
 if [[ "$MODE" == "uninstall" ]]; then
-  cat <<EOF
+  if [[ "$PURGE" == "1" ]]; then
+    cat <<EOF
+
+Uninstall steps:
+  1. Reboot the PS5 so the running payload, watcher hook and tile mount go away.
+  2. Purge removed /data/ps5vol and the staged tile folders. If the PS5
+     Volume Bridge tile still appears on the home screen, remove it there
+     (Options > Delete).
+EOF
+  else
+    cat <<EOF
 
 Uninstall steps:
   1. Reboot the PS5 so the running payload, watcher hook and tile mount go away.
@@ -233,8 +275,10 @@ Uninstall steps:
        /user/app/VOLB00001
        /user/appmeta/VOLB00001
   3. Optional cleanup on the console: delete /data/ps5vol
-     (settings, logs and tile source files).
+     (settings, logs and tile source files), or reinstall and run
+     install.sh --uninstall --purge.
 EOF
+  fi
 else
   cat <<EOF
 

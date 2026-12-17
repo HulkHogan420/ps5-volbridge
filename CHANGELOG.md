@@ -5,6 +5,46 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v1.6.10 — Chunked parsing, PIN hashing, and capture cleanup
+
+Makes UPnP discovery framing robust, stores settings PINs as salted hashes,
+retries transient watcher sends, and adds tested purge cleanup.
+
+### Fixed
+- UPnP discovery now parses response headers once and uses a shared
+  incremental chunked-body parser that handles empty bodies, trailers,
+  truncated/malformed framing and a zero-chunk lookalike inside chunk data.
+- Watcher event and raw UDP sends retry transient `EAGAIN` conditions on
+  subsequent hook calls (latest raw snapshot, bounded short event queue)
+  instead of immediately dropping the update.
+- Raw capture control traffic now stops after a 4-second grace period without
+  a matching session acknowledgement, while legacy/session-0 raw packets are
+  still accepted; only a matching tagged session acknowledgement clears the
+  pending state, with a one-time fallback log.
+- Home-tile diagnostics and restore now require the staged title artifacts as
+  well as the marker, so deleting the tile on the PS5 home screen is detected
+  and the next payload start re-registers it.
+
+### Security and cleanup
+- Settings PINs saved from the page are now stored as salted
+  PBKDF2-HMAC-SHA256 (`settings_pin_hash`), not plaintext. Legacy
+  `settings_pin=...` entries still unlock the page and are migrated to a hash
+  at startup or on the next save; comments and unknown keys are preserved.
+- `install.sh --uninstall --purge` uses the ps5upload engine to delete
+  `/data/ps5vol`, `/user/app/VOLB00001` and `/user/appmeta/VOLB00001` after
+  removing the payload, and reports retry instructions if any path could not
+  be removed.
+
+### Developer notes
+- Added PBKDF2 vectors, legacy PIN migration, hashed config save and installer
+  purge/failure tests; expanded discovery chunk/response framing tests.
+
+### Notes
+- Reinstall for the host/worker/page changes. Reboot (or reload SceShellUI)
+  when convenient to load the embedded watcher transient-send retry changes.
+- The settings PIN is still sent over plain HTTP on the LAN; keep the
+  settings page on a trusted network.
+
 ## v1.6.9 — Socket recovery and discovery parsing
 
 Hardens watcher UDP send recovery, bounds capture-start retries, and handles

@@ -82,13 +82,18 @@ inline bool parse_http_url(const std::string &url, std::string &ip, int &port,
   return true;
 }
 
-/* Decodes an HTTP/1.1 chunked transfer-coded body (trailers ignored). */
-inline bool decode_chunked_body(const std::string &in, std::string &out) {
-  out.clear();
+enum class ChunkedStatus { Incomplete, Complete, Invalid };
+
+/* Incremental HTTP/1.1 chunked-body parser. Distinguishes an incomplete
+ * prefix (wait for more bytes) from malformed framing. Trailers are accepted
+ * but ignored; the terminating empty line after the zero chunk is required. */
+inline ChunkedStatus parse_chunked_body(const std::string &in,
+                                        std::string *out = nullptr) {
+  if (out) out->clear();
   size_t pos = 0;
-  while (pos < in.size()) {
+  for (;;) {
     const size_t line_end = in.find("\r\n", pos);
-    if (line_end == std::string::npos) return false;
+    if (line_end == std::string::npos) return ChunkedStatus::Incomplete;
     std::string size_line = in.substr(pos, line_end - pos);
     const size_t semi = size_line.find(';');
     if (semi != std::string::npos) size_line.resize(semi);
@@ -97,10 +102,9 @@ inline bool decode_chunked_body(const std::string &in, std::string &out) {
       ++a;
     while (b > a && (size_line[b - 1] == ' ' || size_line[b - 1] == '\t'))
       --b;
-    if (a >= b) return false;
+    if (a >= b) return ChunkedStatus::Invalid;
     size_t chunk = 0;
-    bool ok = true;
-    for (size_t i = a; i < b && ok; ++i) {
+    for (size_t i = a; i < b; ++i) {
       const char c = size_line[i];
       int digit = -1;
       if (c >= '0' && c <= '9')
@@ -110,21 +114,40 @@ inline bool decode_chunked_body(const std::string &in, std::string &out) {
       else if (c >= 'A' && c <= 'F')
         digit = c - 'A' + 10;
       if (digit < 0 || chunk > (static_cast<size_t>(-1) - (size_t)digit) / 16)
-        ok = false;
-      else
-        chunk = chunk * 16 + (size_t)digit;
+        return ChunkedStatus::Invalid;
+      chunk = chunk * 16 + (size_t)digit;
     }
-    if (!ok) return false;
     pos = line_end + 2;
-    if (chunk == 0) return true;
-    if (chunk > in.size() - pos) return false;
-    out.append(in, pos, chunk);
+    if (chunk == 0) {
+      /* Zero or more trailer field lines, then an empty line. */
+      for (;;) {
+        const size_t trailer_end = in.find("\r\n", pos);
+        if (trailer_end == std::string::npos) return ChunkedStatus::Incomplete;
+        if (trailer_end == pos) return ChunkedStatus::Complete;
+        const size_t colon = in.find(':', pos);
+        if (colon == std::string::npos || colon >= trailer_end)
+          return ChunkedStatus::Invalid;
+        pos = trailer_end + 2;
+      }
+    }
+    if (chunk > in.size() - pos) return ChunkedStatus::Incomplete;
+    if (out) out->append(in, pos, chunk);
     pos += chunk;
-    if (pos + 2 > in.size() || in[pos] != '\r' || in[pos + 1] != '\n')
-      return false;
+    if (in.size() - pos < 2) return ChunkedStatus::Incomplete;
+    if (in[pos] != '\r' || in[pos + 1] != '\n') return ChunkedStatus::Invalid;
     pos += 2;
   }
-  return false;
+}
+
+/* Decodes a complete HTTP/1.1 chunked transfer-coded body. */
+inline bool decode_chunked_body(const std::string &in, std::string &out) {
+  std::string decoded;
+  if (parse_chunked_body(in, &decoded) != ChunkedStatus::Complete) {
+    out.clear();
+    return false;
+  }
+  out.swap(decoded);
+  return true;
 }
 
 inline bool http_status_is_200(const std::string &status_line) {
@@ -136,6 +159,71 @@ inline bool http_status_is_200(const std::string &status_line) {
     ++sp;
   if (sp + 3 > s.size() || s.compare(sp, 3, "200") != 0) return false;
   return sp + 3 == s.size() || s[sp + 3] == ' ' || s[sp + 3] == '\t';
+}
+
+enum class HttpParseStatus { NeedMore, Ok, Invalid };
+
+struct HttpResponseHead {
+  bool chunked = false;
+  bool has_content_length = false;
+  size_t content_length = 0;
+  bool needs_eof = true;
+  size_t body_offset = 0;
+};
+
+/* Parses an HTTP response status line and headers once; body framing is
+ * described by the returned head. */
+inline HttpParseStatus parse_http_response_head(const std::string &raw,
+                                                HttpResponseHead &out) {
+  out = HttpResponseHead{};
+  const size_t header_end = raw.find("\r\n\r\n");
+  if (header_end == std::string::npos) return HttpParseStatus::NeedMore;
+  const size_t first_eol = raw.find('\n');
+  const std::string status =
+      first_eol == std::string::npos || first_eol > header_end
+          ? raw.substr(0, header_end)
+          : raw.substr(0, first_eol);
+  if (!http_status_is_200(status)) return HttpParseStatus::Invalid;
+  const std::string headers = raw.substr(0, header_end);
+  std::string te;
+  if (extract_header(headers, "transfer-encoding", te) &&
+      lower(te).find("chunked") != std::string::npos) {
+    out.chunked = true;
+  } else {
+    std::string cl;
+    if (extract_header(headers, "content-length", cl) &&
+        ps5vol::web::parse_content_length(cl, &out.content_length))
+      out.has_content_length = true;
+  }
+  out.needs_eof = !out.chunked && !out.has_content_length;
+  out.body_offset = header_end + 4;
+  return HttpParseStatus::Ok;
+}
+
+/* Evaluates a complete or partial HTTP response. Close-delimited responses
+ * are treated as complete with whatever body bytes are present. */
+inline HttpParseStatus evaluate_http_response(const std::string &raw,
+                                              std::string *body = nullptr) {
+  HttpResponseHead head;
+  const HttpParseStatus hs = parse_http_response_head(raw, head);
+  if (hs != HttpParseStatus::Ok) return hs;
+  const size_t body_len = raw.size() - head.body_offset;
+  if (head.chunked) {
+    std::string decoded;
+    const ChunkedStatus cs =
+        parse_chunked_body(raw.substr(head.body_offset), &decoded);
+    if (cs == ChunkedStatus::Incomplete) return HttpParseStatus::NeedMore;
+    if (cs == ChunkedStatus::Invalid) return HttpParseStatus::Invalid;
+    if (body) *body = std::move(decoded);
+    return HttpParseStatus::Ok;
+  }
+  if (head.has_content_length) {
+    if (body_len < head.content_length) return HttpParseStatus::NeedMore;
+    if (body) *body = raw.substr(head.body_offset, head.content_length);
+    return HttpParseStatus::Ok;
+  }
+  if (body) *body = raw.substr(head.body_offset);
+  return HttpParseStatus::Ok;
 }
 
 inline bool xml_is_space(char c) {

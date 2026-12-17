@@ -95,17 +95,19 @@ int open_loopback_sender(uint16_t port, sockaddr_in &addr) {
   return fd;
 }
 
-bool send_loopback_datagram(int &fd, sockaddr_in &addr, uint16_t port,
-                            int64_t &retry_ms, const void *data, size_t len,
-                            const char *kind) {
+enum class SendResult { Sent, WouldBlock, Failed };
+
+SendResult send_loopback_datagram(int &fd, sockaddr_in &addr, uint16_t port,
+                                  int64_t &retry_ms, const void *data,
+                                  size_t len, const char *kind) {
   if (fd < 0) {
     const int64_t now = monotonic_ms();
-    if (now < retry_ms) return false;
+    if (now < retry_ms) return SendResult::Failed;
     fd = open_loopback_sender(port, addr);
     if (fd < 0) {
       retry_ms = now + 2000;
       LOG_ERROR("ps5vol-ui: %s socket failed errno=%d", kind, errno);
-      return false;
+      return SendResult::Failed;
     }
   }
   ssize_t n;
@@ -113,29 +115,105 @@ bool send_loopback_datagram(int &fd, sockaddr_in &addr, uint16_t port,
     n = sendto(fd, data, len, 0, reinterpret_cast<sockaddr *>(&addr),
                sizeof(addr));
   } while (n < 0 && errno == EINTR);
-  if (n == static_cast<ssize_t>(len)) return true;
-  if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
+  if (n == static_cast<ssize_t>(len)) return SendResult::Sent;
+  if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+    return SendResult::WouldBlock;
   const int err = n < 0 ? errno : EIO;
   close(fd);
   fd = -1;
   retry_ms = monotonic_ms() + 2000;
   LOG_ERROR("ps5vol-ui: %s send failed errno=%d; recreating", kind, err);
-  return false;
+  return SendResult::Failed;
 }
 
 int g_udp_fd = -1;
 sockaddr_in g_udp_addr{};
 int64_t g_udp_retry_ms = 0;
+constexpr size_t kPendingEventMax = 8;
+constexpr int64_t kPendingSendMaxAgeMs = 500;
+char g_pending_events[kPendingEventMax] = {};
+size_t g_pending_event_count = 0;
+int64_t g_pending_events_ms = 0;
+
+void clear_pending_events() {
+  g_pending_event_count = 0;
+  g_pending_events_ms = 0;
+}
+
+/* Retry transient EAGAIN event sends on subsequent hook calls, preserving a
+ * short bounded queue and discarding anything older than a few frames so a
+ * stalled socket cannot replay stale volume changes later. */
+void flush_pending_events() {
+  if (g_pending_event_count == 0) return;
+  if (monotonic_ms() - g_pending_events_ms > kPendingSendMaxAgeMs) {
+    clear_pending_events();
+    return;
+  }
+  while (g_pending_event_count > 0) {
+    const SendResult r =
+        send_loopback_datagram(g_udp_fd, g_udp_addr, kEventPort, g_udp_retry_ms,
+                               &g_pending_events[0], 1, "UDP");
+    if (r == SendResult::WouldBlock) return;
+    if (r == SendResult::Failed) {
+      clear_pending_events();
+      return;
+    }
+    --g_pending_event_count;
+    if (g_pending_event_count > 0)
+      std::memmove(g_pending_events, g_pending_events + 1,
+                   g_pending_event_count);
+  }
+  g_pending_events_ms = 0;
+}
 
 void send_event(char event) {
-  (void)send_loopback_datagram(g_udp_fd, g_udp_addr, kEventPort, g_udp_retry_ms,
-                               &event, 1, "UDP");
+  if (g_pending_event_count > 0) {
+    flush_pending_events();
+    if (g_pending_event_count > 0) {
+      if (g_pending_event_count == kPendingEventMax) {
+        std::memmove(g_pending_events, g_pending_events + 1,
+                     kPendingEventMax - 1);
+        --g_pending_event_count;
+      }
+      g_pending_events[g_pending_event_count++] = event;
+      return;
+    }
+  }
+  const SendResult r = send_loopback_datagram(g_udp_fd, g_udp_addr, kEventPort,
+                                              g_udp_retry_ms, &event, 1, "UDP");
+  if (r == SendResult::WouldBlock) {
+    g_pending_events[0] = event;
+    g_pending_event_count = 1;
+    g_pending_events_ms = monotonic_ms();
+  }
 }
 
 int g_raw_fd = -1;
 sockaddr_in g_raw_addr{};
 int64_t g_raw_retry_ms = 0;
 std::atomic<uint32_t> g_raw_session{0};
+bool g_raw_pending = false;
+unsigned char g_raw_pending_packet[8] = {};
+int64_t g_raw_pending_ms = 0;
+
+void clear_pending_raw() {
+  g_raw_pending = false;
+  g_raw_pending_ms = 0;
+}
+
+/* Raw snapshots are idempotent: only the latest pending snapshot matters. */
+void flush_pending_raw() {
+  if (!g_raw_pending) return;
+  if (monotonic_ms() - g_raw_pending_ms > kPendingSendMaxAgeMs) {
+    clear_pending_raw();
+    return;
+  }
+  const SendResult r = send_loopback_datagram(
+      g_raw_fd, g_raw_addr, kRawPort, g_raw_retry_ms, g_raw_pending_packet,
+      sizeof(g_raw_pending_packet), "raw UDP");
+  if (r == SendResult::Sent) clear_pending_raw();
+  if (r == SendResult::Failed) clear_pending_raw();
+}
 
 /* Raw button snapshots for the settings page's press-to-bind capture. Only
  * the primary controller (device index 0) is sent, and only when the
@@ -152,8 +230,16 @@ void send_raw_buttons(uint32_t mask) {
       static_cast<unsigned char>((session >> 16) & 0xff),
       static_cast<unsigned char>((session >> 24) & 0xff),
   };
-  (void)send_loopback_datagram(g_raw_fd, g_raw_addr, kRawPort, g_raw_retry_ms,
-                               packet, sizeof(packet), "raw UDP");
+  std::memcpy(g_raw_pending_packet, packet, sizeof(packet));
+  const SendResult r =
+      send_loopback_datagram(g_raw_fd, g_raw_addr, kRawPort, g_raw_retry_ms,
+                             packet, sizeof(packet), "raw UDP");
+  if (r == SendResult::Sent || r == SendResult::Failed) {
+    clear_pending_raw();
+  } else {
+    g_raw_pending = true;
+    g_raw_pending_ms = monotonic_ms();
+  }
 }
 
 /* Press-to-bind capture is armed by the host over UDP when the settings page
@@ -454,6 +540,8 @@ GamePadData GetData_hook(int device_index) {
   const ps5vol::Controls controls = unpack_controls(control_snapshot);
 
   pthread_mutex_lock(&g_hook_mu);
+  flush_pending_events();
+  flush_pending_raw();
   if (device_index == 0) {
     const uint32_t raw =
         static_cast<uint32_t>(d.Buttons) & ps5vol::kSupportedMask;

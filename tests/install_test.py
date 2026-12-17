@@ -24,6 +24,8 @@ class State:
         self.payloads = {}
         self.uploads = []
         self.delete_calls = 0
+        self.deleted_paths = []
+        self.fs_delete_fail = set()
 
 
 STATE = State()
@@ -112,6 +114,16 @@ class Handler(BaseHTTPRequestHandler):
                 STATE.payloads.pop(filename, None)
             self._reply(200, {"ok": True})
             return
+        if parsed.path == "/api/ps5/fs/delete":
+            body = json.loads(raw.decode("utf-8"))
+            target = body.get("path", "")
+            with STATE.lock:
+                if target in STATE.fs_delete_fail:
+                    self._reply(502, {"ok": False, "error": "console delete failed"})
+                    return
+                STATE.deleted_paths.append(target)
+            self._reply(200, {"ok": True})
+            return
         self._reply(404, {"ok": False, "error": "not found"})
 
 
@@ -127,6 +139,8 @@ def reset_state():
         STATE.payloads = {}
         STATE.uploads = []
         STATE.delete_calls = 0
+        STATE.deleted_paths = []
+        STATE.fs_delete_fail = set()
 
 
 def run_install(args, env_extra=None, proxy_bypass_check=True):
@@ -180,11 +194,46 @@ def main() -> int:
             assert STATE.autoload_enabled is True
             assert "volbridge.elf" not in STATE.payloads
             assert STATE.delete_calls == 1
+            assert STATE.deleted_paths == []
 
             r = run_install(["--uninstall"])
             assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
             assert "was not in the autoload list" in r.stdout
             assert STATE.autoload_list == ["local/kstuff", "!1000"]
+            assert STATE.deleted_paths == []
+
+            # --uninstall --purge asks ps5upload to remove console data and
+            # staged tile folders.
+            r = run_install(["--uninstall", "--purge"])
+            assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+            expected_paths = [
+                "/data/ps5vol",
+                "/user/app/VOLB00001",
+                "/user/appmeta/VOLB00001",
+            ]
+            assert STATE.deleted_paths == expected_paths
+            for path in expected_paths:
+                assert "[uninstall] purged %s" % path in r.stdout
+
+            # A failed purge is reported and exits non-zero; it can be retried.
+            with STATE.lock:
+                STATE.deleted_paths = []
+                STATE.fs_delete_fail = {"/user/app/VOLB00001"}
+            r = run_install(["--uninstall", "--purge"])
+            assert r.returncode != 0
+            assert "could not purge /user/app/VOLB00001" in r.stdout
+            assert "purge incomplete" in r.stdout
+            assert STATE.deleted_paths == ["/data/ps5vol", "/user/appmeta/VOLB00001"]
+            with STATE.lock:
+                STATE.fs_delete_fail = set()
+                STATE.deleted_paths = []
+            r = run_install(["--uninstall", "--purge"])
+            assert r.returncode == 0, (r.returncode, r.stdout, r.stderr)
+            assert STATE.deleted_paths == expected_paths
+
+            r = run_install(["--purge"])
+            assert r.returncode != 0
+            assert "--purge requires --uninstall" in r.stderr
 
             # Re-enable test with autoload disabled: installer must preserve it.
             with STATE.lock:

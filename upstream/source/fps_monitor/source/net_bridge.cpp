@@ -73,6 +73,9 @@ constexpr uint16_t kRawControlPort = 39034;
 constexpr int64_t kRawCaptureIdleMs = 2500;
 constexpr int64_t kRawArmRefreshMs = 500;
 constexpr int kRawStartMaxAttempts = 4;
+/* Stop control-port traffic after this long without a matching session
+ * acknowledgement, while still accepting legacy/session-0 raw packets. */
+constexpr int64_t kRawControlGraceMs = 4000;
 constexpr uint32_t kRawSupportedMask = ps5vol::kSupportedMask;
 constexpr int kDefaultVolumeStep = 1;
 constexpr int64_t kSyncIdleMs = 1000;
@@ -196,7 +199,9 @@ int64_t g_raw_last_arm_ms = 0;
 uint32_t g_raw_session_id = 0;
 bool g_raw_start_pending = false;
 bool g_raw_fallback_logged = false;
+bool g_raw_control_gave_up_logged = false;
 int g_raw_start_attempts = 0;
+int64_t g_raw_control_until_ms = 0;
 
 /* One persistent unconnected UDP sender for loopback API events/arm packets. */
 pthread_mutex_t g_send_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -249,7 +254,11 @@ void update_raw_buttons(uint32_t mask, uint32_t session, bool tagged,
     log_fallback = true;
     fallback_kind = tagged ? "fallback session-0" : "legacy untagged";
   }
-  g_raw_start_pending = false;
+  /* Only a tagged packet matching our session acknowledges control traffic.
+   * Legacy/session-0 fallback packets are still used, but do not keep the
+   * host retrying a closed control port forever. */
+  if (tagged && session != 0 && session == g_raw_session_id)
+    g_raw_start_pending = false;
   if (mask != 0) {
     g_raw_active = true;
     g_raw_chord_union |= mask;
@@ -925,11 +934,21 @@ void net_bridge_arm_raw_capture(bool start) {
     g_raw_active = false;
     g_raw_start_pending = true;
     g_raw_fallback_logged = false;
+    g_raw_control_gave_up_logged = false;
     g_raw_start_attempts = 0;
+    g_raw_control_until_ms = now + kRawControlGraceMs;
     g_raw_last_arm_ms = 0;
   }
+  const bool control_stopped =
+      g_raw_start_pending && now > g_raw_control_until_ms;
+  if (control_stopped && !g_raw_control_gave_up_logged) {
+    g_raw_control_gave_up_logged = true;
+    LOG_INFO("ps5vol-net: raw capture control not acknowledged; accepting "
+             "legacy/fallback packets without further control sends");
+  }
   const bool need_arm =
-      g_raw_last_arm_ms == 0 || now - g_raw_last_arm_ms >= kRawArmRefreshMs;
+      !control_stopped &&
+      (g_raw_last_arm_ms == 0 || now - g_raw_last_arm_ms >= kRawArmRefreshMs);
   if (need_arm) {
     if (reset ||
         (g_raw_start_pending && g_raw_start_attempts < kRawStartMaxAttempts)) {

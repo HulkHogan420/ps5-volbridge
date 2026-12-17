@@ -9,6 +9,7 @@
 #pragma once
 
 #include "button_table.hpp"
+#include "pin_hash_util.hpp"
 #include "settings_util.hpp"
 
 #include <cerrno>
@@ -28,8 +29,22 @@ struct ConfigValues {
   std::string wiim_scheme = "https";
   std::string control_modifier = "r3";
   std::string control_axis = "right_y";
-  std::string settings_pin; /* empty = no PIN */
+  std::string settings_pin;      /* legacy plaintext PIN from old config.ini */
+  std::string settings_pin_hash; /* salted PBKDF2 hash; preferred over legacy */
+
+  bool has_pin() const {
+    return !settings_pin_hash.empty() || !settings_pin.empty();
+  }
 };
+
+inline bool verify_config_pin(const ConfigValues &cfg,
+                              const std::string &supplied) {
+  if (!cfg.settings_pin_hash.empty())
+    return verify_pin_hash(cfg.settings_pin_hash, supplied);
+  if (!cfg.settings_pin.empty())
+    return constant_time_equal(supplied, cfg.settings_pin);
+  return false;
+}
 
 enum class ConfigReadStatus { Ok, Missing, Error, TooLarge };
 
@@ -77,6 +92,7 @@ inline void trim_config_line(std::string &s) {
 inline ConfigValues parse_config_text(const std::string &text) {
   ConfigValues v;
   bool seen_pin = false;
+  bool seen_pin_hash = false;
   const auto is_space = [](char c) {
     return c == ' ' || c == '\t' || c == '\r';
   };
@@ -150,6 +166,14 @@ inline ConfigValues parse_config_text(const std::string &text) {
           seen_pin = true;
         }
       }
+    } else if (key_is("settings_pin_hash", 17)) {
+      if (!seen_pin_hash) {
+        const std::string value(text, va, vlen);
+        if (is_valid_pin_hash(value)) {
+          v.settings_pin_hash = value;
+          seen_pin_hash = true;
+        }
+      }
     }
   }
   return v;
@@ -159,7 +183,7 @@ inline std::string render_config(const std::string &existing,
                                  const ConfigValues &v) {
   std::string out;
   bool have_ip = false, have_step = false, have_mod = false, have_axis = false;
-  bool have_scheme = false, have_pin = false;
+  bool have_scheme = false;
   bool seen_any_pin = false;
 
   const auto canonical_line = [&](const std::string &key) -> std::string {
@@ -187,7 +211,15 @@ inline std::string render_config(const std::string &existing,
       trim_config_line(key);
       if (key == "wiim_ip" || key == "volume_step" || key == "step" ||
           key == "control_modifier" || key == "control_axis" ||
-          key == "wiim_scheme" || key == "settings_pin") {
+          key == "wiim_scheme" || key == "settings_pin" ||
+          key == "settings_pin_hash") {
+        if (key == "settings_pin" || key == "settings_pin_hash") {
+          if (seen_any_pin) continue; /* drop duplicate managed key */
+          seen_any_pin = true;
+          if (!v.settings_pin_hash.empty())
+            out += "settings_pin_hash=" + v.settings_pin_hash + "\n";
+          continue;
+        }
         bool *already = nullptr;
         if (key == "wiim_ip")
           already = &have_ip;
@@ -199,16 +231,7 @@ inline std::string render_config(const std::string &existing,
           already = &have_axis;
         else if (key == "wiim_scheme")
           already = &have_scheme;
-        else if (key == "settings_pin")
-          already = &have_pin;
         if (already && *already) continue; /* drop duplicate managed key */
-        if (key == "settings_pin") {
-          seen_any_pin = true;
-          have_pin = true;
-          if (!v.settings_pin.empty())
-            out += "settings_pin=" + v.settings_pin + "\n";
-          continue;
-        }
         if (already) *already = true;
         out += canonical_line(key);
         continue;
@@ -228,8 +251,8 @@ inline std::string render_config(const std::string &existing,
   if (!have_scheme) out += "wiim_scheme=" + v.wiim_scheme + "\n";
   if (!have_mod) out += "control_modifier=" + v.control_modifier + "\n";
   if (!have_axis) out += "control_axis=" + v.control_axis + "\n";
-  if (!have_pin && !seen_any_pin && !v.settings_pin.empty())
-    out += "settings_pin=" + v.settings_pin + "\n";
+  if (!seen_any_pin && !v.settings_pin_hash.empty())
+    out += "settings_pin_hash=" + v.settings_pin_hash + "\n";
 
   return out;
 }

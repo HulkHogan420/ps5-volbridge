@@ -52,12 +52,22 @@ int main() {
   assert(out.find("control_axis=dpad\n") != std::string::npos);
   assert(out.find("settings_pin") == std::string::npos);
 
-  v.settings_pin = "newpin";
+  uint8_t salt[16] = {};
+  for (size_t i = 0; i < sizeof(salt); ++i)
+    salt[i] = static_cast<uint8_t>(i);
+  v.settings_pin_hash = encode_pin_hash("newpin", salt, 64);
   const std::string empty = render_config("", v);
   assert(empty.find("# PS5 Volume Bridge configuration\n") == 0);
   assert(empty.find("wiim_ip=192.168.1.60\n") != std::string::npos);
   assert(empty.find("wiim_scheme=http\n") != std::string::npos);
-  assert(empty.find("settings_pin=newpin\n") != std::string::npos);
+  assert(empty.find("settings_pin_hash=" + v.settings_pin_hash + "\n") !=
+         std::string::npos);
+  assert(empty.find("settings_pin=") == std::string::npos);
+  const ConfigValues empty_parsed = parse_config_text(empty);
+  assert(empty_parsed.settings_pin_hash == v.settings_pin_hash);
+  assert(empty_parsed.settings_pin.empty());
+  assert(verify_config_pin(empty_parsed, "newpin"));
+  assert(!verify_config_pin(empty_parsed, "wrong"));
 
   const std::string updated = render_config("wiim_ip=10.0.0.2\n", v);
   assert(updated.find("wiim_ip=192.168.1.60\n") != std::string::npos);

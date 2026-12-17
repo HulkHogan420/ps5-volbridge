@@ -38,9 +38,52 @@ int main() {
   assert(decode_chunked_body("4;ext=1\r\nWiki\r\n0\r\n\r\n", body));
   assert(body == "Wiki");
   assert(decode_chunked_body("0\r\n\r\n", body) && body.empty());
+  assert(decode_chunked_body("0\r\nX-Trailer: yes\r\n\r\n", body) &&
+         body.empty());
   assert(!decode_chunked_body("4\r\nWik", body));
   assert(!decode_chunked_body("zz\r\n", body));
   assert(!decode_chunked_body("1\r\nA0\r\n\r\n", body));
+  assert(!decode_chunked_body("0\r\n", body));
+  assert(!decode_chunked_body("0\r\nTrailerNoColon\r\n\r\n", body));
+  assert(parse_chunked_body("4\r\nWik") == ChunkedStatus::Incomplete);
+  assert(parse_chunked_body("0\r\n") == ChunkedStatus::Incomplete);
+  assert(parse_chunked_body("1\r\nA0\r\n\r\n") == ChunkedStatus::Invalid);
+
+  // HTTP response framing, including empty/trailer chunked bodies and a fake
+  // zero-chunk terminator inside chunk data.
+  const std::string hdr_chunked =
+      "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+  assert(evaluate_http_response(hdr_chunked + "0\r\n\r\n", &body) ==
+             HttpParseStatus::Ok &&
+         body.empty());
+  assert(evaluate_http_response(hdr_chunked + "0\r\nX-Trailer: yes\r\n\r\n",
+                                &body) == HttpParseStatus::Ok &&
+         body.empty());
+  assert(evaluate_http_response(hdr_chunked + "4\r\nWiki\r\n0\r\n", &body) ==
+         HttpParseStatus::NeedMore);
+  assert(evaluate_http_response(hdr_chunked + "0\r\nTrailerNoColon\r\n\r\n",
+                                &body) == HttpParseStatus::Invalid);
+  const std::string tricky = "aa\r\n0\r\n\r\nbb";
+  const std::string tricky_head = hdr_chunked + "b\r\n" + tricky;
+  assert(evaluate_http_response(tricky_head, &body) ==
+         HttpParseStatus::NeedMore);
+  assert(evaluate_http_response(tricky_head + "\r\n0\r\n\r\n", &body) ==
+             HttpParseStatus::Ok &&
+         body == tricky);
+  const std::string hdr_len = "HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\n";
+  assert(evaluate_http_response(hdr_len + "abc", &body) ==
+         HttpParseStatus::NeedMore);
+  assert(evaluate_http_response(hdr_len + "abcdef", &body) ==
+             HttpParseStatus::Ok &&
+         body == "abcde");
+  assert(evaluate_http_response("HTTP/1.0 200 OK\r\n\r\nhello", &body) ==
+             HttpParseStatus::Ok &&
+         body == "hello");
+  assert(evaluate_http_response("HTTP/1.0 200 OK\r\n", &body) ==
+         HttpParseStatus::NeedMore);
+  assert(evaluate_http_response(
+             "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", &body) ==
+         HttpParseStatus::Invalid);
 
   assert(http_status_is_200("HTTP/1.1 200 OK\r\n"));
   assert(http_status_is_200("HTTP/1.0 200"));
