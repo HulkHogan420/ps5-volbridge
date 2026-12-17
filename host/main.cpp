@@ -308,7 +308,7 @@ void maybe_notify_ready() {
   if (state.wiim_ip[0] == 0 || !state.synced) return;
   if (!ps5vol::runtime_status_get().watcher_online) return;
   onion_notify(0, "[PS5 Volume Bridge] Ready - volume controls are active.");
-  LOG_INFO("ps5vol: ready notification sent (watcher online, WiiM synced)");
+  LOG_INFO("ps5vol: ready notification sent (watcher online, output synced)");
   notified = true;
 }
 

@@ -70,6 +70,35 @@ python3 tools/embed_assets.py --output "${GEN_DIR}/web_assets.hpp"
   tests/unit/pending_send_test.cpp -o "${TMP_DIR}/pending_send_test"
 "${TMP_DIR}/pending_send_test"
 
+"${CXX}" -std=c++20 -Wall -Wextra -Werror -pthread \
+  -I common -I host \
+  host/outputs/output_registry.cpp \
+  tests/unit/output_registry_test.cpp -o "${TMP_DIR}/output_registry_test"
+"${TMP_DIR}/output_registry_test"
+
+"${CXX}" -std=c++20 -Wall -Wextra -Werror \
+  -I common -I host \
+  host/outputs/profile.cpp host/outputs/profile_store.cpp \
+  tests/unit/profile_parser_test.cpp -o "${TMP_DIR}/profile_parser_test"
+"${TMP_DIR}/profile_parser_test"
+
+"${CXX}" -std=c++20 -Wall -Wextra -Werror -pthread \
+  -I common -I host \
+  host/outputs/profile.cpp host/outputs/http_profile_output.cpp \
+  host/outputs/posix_http_transport.cpp \
+  tests/integration/custom_profile_http_test.cpp \
+  -o "${TMP_DIR}/custom_profile_http_test"
+"${TMP_DIR}/custom_profile_http_test"
+
+"${CXX}" -std=c++20 -Wall -Wextra -Werror -pthread \
+  -I common -I host \
+  host/outputs/musiccast_output_backend.cpp \
+  host/outputs/sonos_output_backend.cpp \
+  host/outputs/posix_http_transport.cpp \
+  tests/integration/builtin_outputs_http_test.cpp \
+  -o "${TMP_DIR}/builtin_outputs_http_test"
+"${TMP_DIR}/builtin_outputs_http_test"
+
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
   -I common -I watcher \
   -c watcher/controls.cpp -o "${TMP_DIR}/controls.o"
@@ -79,6 +108,7 @@ python3 tools/embed_assets.py --output "${GEN_DIR}/web_assets.hpp"
   -I tests/integration/host_stubs \
   -I common -I host -I "${GEN_DIR}" \
   host/settings_server.cpp host/config_store.cpp \
+  host/outputs/profile.cpp host/outputs/profile_store.cpp \
   tests/integration/settings_server_test.cpp -o "${TMP_DIR}/settings_server_test"
 "${TMP_DIR}/settings_server_test"
 

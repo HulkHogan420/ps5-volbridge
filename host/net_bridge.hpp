@@ -1,7 +1,11 @@
 /* WiiM bridge network worker for the PS5 volume bridge. */
 #pragma once
 
+#include "outputs/output_config.hpp"
+#include "outputs/profile.hpp"
+
 #include <cstdint>
+#include <string>
 
 /* Starts the UDP event listener and WiiM HTTPS worker thread. Returns 0 when
  * the thread was created. */
@@ -27,6 +31,19 @@ void net_bridge_get_state(NetBridgeState *out);
 /* Ask the worker to re-read /data/ps5vol/config.ini and apply it without a
  * restart. Invalid files are rejected and the previous config is kept. */
 void net_bridge_request_reload(void);
+
+struct NetBridgeProbeResult {
+  bool ok = false;
+  int volume = -1;
+  int mute = -1;
+  std::string error;
+};
+
+/* Runs a status-only probe of a custom output profile on the worker thread,
+ * which owns all sceHttp use, and waits for the result. */
+bool net_bridge_probe_output(const ps5vol::host::OutputProfile &profile,
+                             const ps5vol::host::OutputConfig &cfg,
+                             NetBridgeProbeResult *out);
 
 /* Latest raw primary-controller button snapshot for press-to-bind capture.
  * completed_seq increments after each press/chord is fully released, and

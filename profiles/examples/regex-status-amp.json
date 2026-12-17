@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "id": "regex-status-amp",
+  "name": "Regex Status HTTP Amp",
+  "description": "Example text-status device with regex response parsing.",
+  "base": {
+    "scheme": "http",
+    "port": 8080
+  },
+  "volume": {
+    "min": 0,
+    "max": 100,
+    "unmute_on_volume": true
+  },
+  "status": {
+    "method": "GET",
+    "path": "/status",
+    "volume": {
+      "type": "regex",
+      "pattern": "volume=([0-9]+)"
+    },
+    "mute": {
+      "type": "regex",
+      "pattern": "mute=([01])"
+    }
+  },
+  "commands": {
+    "volume_up": [
+      {
+        "method": "POST",
+        "path": "/volume?value={target}"
+      }
+    ],
+    "volume_down": [
+      {
+        "method": "POST",
+        "path": "/volume?value={target}"
+      }
+    ],
+    "mute_on": [
+      {
+        "method": "POST",
+        "path": "/mute?value=1"
+      }
+    ],
+    "mute_off": [
+      {
+        "method": "POST",
+        "path": "/mute?value=0"
+      }
+    ]
+  }
+}

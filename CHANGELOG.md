@@ -5,6 +5,71 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v2.1.0 — Multi-output adapters and custom HTTP profiles
+
+Turns the WiiM bridge into a multi-output controller: use built-in
+WiiM/Linkplay, Yamaha MusicCast or Sonos adapters, or add declarative HTTP
+profiles from the settings page without rebuilding the payload. Existing
+config files and the default WiiM setup keep working unchanged.
+
+### Highlights
+- **Output backends:** `output=wiim` (default WiiM/Linkplay), `musiccast`
+  (Yamaha MusicCast YXC HTTP/JSON) and `sonos` (local UPnP RenderingControl
+  SOAP on port 1400). The built-in `wiim` ID and existing `wiim_scheme` /
+  `wiim_ip` behavior are preserved.
+- **Custom HTTP outputs:** JSON profiles in `/data/ps5vol/outputs/*.json`
+  selected as `custom:<profile-id>` with bounded request templates (GET, POST
+  or PUT), JSON-path or regex status parsers, multi-step commands, static
+  headers, mute support and device volume scaling.
+- **Outputs API:** `GET /api/outputs`, `GET /api/outputs/{id}`,
+  `POST /api/outputs/test`, `POST /api/outputs/{id}` and
+  `DELETE /api/outputs/{id}` validate, probe, save, reload and delete custom
+  profiles with the same PIN/CSRF protections as the rest of `/api/*`.
+- **Discovery matching:** `/api/discover` now returns extra UPnP metadata and
+  a `matches` array for built-in outputs and custom profile `discovery`
+  rules (case-insensitive substrings; AND across manufacturer/model/name
+  categories, OR within each list). The result cache refreshes after profile
+  changes.
+
+### Settings page
+- Added the **Output device** selector, an **Outputs** manager to create,
+  validate/test, edit and delete custom HTTP profiles (simple form or
+  advanced JSON), and discovery match fields in the profile editor.
+- **Discover devices on LAN** shows matching outputs from WiiM/Linkplay,
+  MusicCast, Sonos and custom profiles; clicking a result fills the IP and
+  selects the matching output. Test connection now checks the selected
+  output instead of assuming the WiiM scheme.
+- Added `profiles/README.md` with custom profile schema/API documentation and
+  example JSON profiles under `profiles/examples/`.
+
+### Fixed
+- PS5 custom HTTP transport now shares one process-wide `sceHttp`
+  context/template with the WiiM client and serializes requests;
+  `/api/outputs/test` probes run on the network worker thread. This fixes
+  probe failures (`0x80431076`) seen on console while another output was
+  active.
+- `wiim_scheme` no longer overrides the scheme of custom profiles or other
+  built-in outputs.
+
+### Developer notes
+- Added the output registry/backend abstraction, strict JSON DOM and profile
+  parser, atomic `0600` profile store, POSIX/PS5 HTTP transports, host tests
+  for profile parsing, custom-profile HTTP, MusicCast/Sonos mock servers,
+  output API CRUD and settings-page JS flows; `test.sh` and CMake updated.
+- Added shared PS5 `ps5_net` initialization and a worker-thread probe queue
+  for custom output testing.
+
+### Notes
+- Existing `config.ini` files without `output=` continue to use `wiim`;
+  comments/unknown keys and legacy PIN migration are preserved. The settings
+  PIN and API behavior are unchanged.
+- MusicCast and Sonos adapters are covered by host socket-level mock tests but
+  have not yet been verified against real hardware; WiiM/Linkplay, custom
+  HTTPS profiles, output CRUD/probe and discovery/profile matching were
+  verified on the console with a WiiM Amp Pro.
+- Host-only update: replace `volbridge.elf` and restart the payload; the
+  watcher and tile ID are unchanged.
+
 ## v2.0.0 — Modular refactor and asset build
 
 Completes the 2.0 roadmap: modular common/host/watcher/web layout, extracted

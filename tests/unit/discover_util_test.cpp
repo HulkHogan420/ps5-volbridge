@@ -112,6 +112,30 @@ int main() {
   assert(xml_tag("<a><b>1</b></a>", "b") == "1");
   assert(xml_tag("<friendlyName>bad", "friendlyName").empty());
 
+  // Output/profile discovery match rules: case-insensitive substrings, OR
+  // within a category, AND across categories, empty rule never matches.
+  DiscoveryRule empty_rule;
+  assert(!discovery_rule_has_patterns(empty_rule));
+  assert(!discovery_rule_matches(empty_rule, "Yamaha", "MusicCast", "Room"));
+  DiscoveryRule mc_rule;
+  mc_rule.manufacturer = {"yamaha"};
+  assert(discovery_rule_has_patterns(mc_rule));
+  assert(discovery_rule_matches(mc_rule, "Yamaha Corporation", "RX-V6A",
+                                "Living Room"));
+  assert(!discovery_rule_matches(mc_rule, "Sonos", "Yamaha", "Yamaha"));
+  DiscoveryRule combo;
+  combo.manufacturer = {"Linkplay", "WiiM"};
+  combo.model = {"Amp", "Pro"};
+  assert(discovery_rule_matches(combo, "Linkplay Technology Inc.",
+                                "WIIM Amp Pro", "Living Room"));
+  assert(!discovery_rule_matches(combo, "Linkplay", "Other model", "Room"));
+  assert(!discovery_rule_matches(combo, "Other", "WiiM Amp", "Room"));
+  DiscoveryRule name_rule;
+  name_rule.name = {"living"};
+  assert(
+      discovery_rule_matches(name_rule, "Unknown", "Unknown", "Living Room"));
+  assert(!discovery_rule_matches(name_rule, "Living", "Living", "Room"));
+
   printf("discover util tests passed\n");
   return 0;
 }

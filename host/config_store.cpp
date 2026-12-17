@@ -197,8 +197,10 @@ bool ConfigStore::write_values(const ps5vol::web::ConfigValues &values) {
 
 bool ConfigStore::write(const std::string &ip, int step,
                         const std::string &scheme, const std::string &modifier,
-                        const std::string &axis, const std::string &pin_hash) {
+                        const std::string &axis, const std::string &pin_hash,
+                        const std::string &output) {
   ps5vol::web::ConfigValues values;
+  values.output = output;
   values.wiim_ip = ip;
   values.volume_step = step;
   values.wiim_scheme = scheme;

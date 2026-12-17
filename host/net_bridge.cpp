@@ -23,8 +23,10 @@
 #include "config_store.hpp"
 #include "config_util.hpp"
 #include "loopback_protocol.hpp"
+#include "outputs/output_config.hpp"
+#include "outputs/output_registry.hpp"
+#include "outputs/profile_factory.hpp"
 #include "raw_capture_util.hpp"
-#include "wiim_client.hpp"
 
 #include <onion/log.h>
 
@@ -43,6 +45,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 
 namespace {
 
@@ -95,9 +98,16 @@ void log_throttled(int64_t now, const char *fmt, ...) {
   LOG_WARN("ps5vol-net: %s", buf);
 }
 
-using Config = ps5vol::host::WiimConfig;
+using Config = ps5vol::host::OutputConfig;
 
-enum class ConfigLoadResult { Ok, Missing, Error, TooLarge, InvalidIp };
+enum class ConfigLoadResult {
+  Ok,
+  Missing,
+  Error,
+  TooLarge,
+  InvalidIp,
+  UnknownOutput
+};
 
 const char *config_load_problem(ConfigLoadResult result) {
   switch (result) {
@@ -111,11 +121,14 @@ const char *config_load_problem(ConfigLoadResult result) {
     return "config file is too large";
   case ConfigLoadResult::InvalidIp:
     return "no valid wiim_ip in config file";
+  case ConfigLoadResult::UnknownOutput:
+    return "unknown output backend";
   }
   return "unknown config error";
 }
 
-ps5vol::host::WiimClient g_wiim;
+std::unique_ptr<ps5vol::host::OutputBackend> g_output;
+uint64_t g_output_generation = 0;
 int g_last_event = 0;
 int64_t g_last_event_ms = 0;
 
@@ -134,6 +147,30 @@ std::atomic_bool g_reload_requested{false};
 int g_wake_read_fd = -1;
 std::atomic<int> g_wake_write_fd{-1};
 pthread_mutex_t g_wake_mu = PTHREAD_MUTEX_INITIALIZER;
+
+/* Status-only custom output probe, executed on the network worker thread so
+ * all sceHttp calls stay on the thread that created the shared context. */
+pthread_mutex_t g_probe_mu = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_probe_cv = PTHREAD_COND_INITIALIZER;
+bool g_probe_busy = false;
+uint64_t g_probe_next_id = 0;
+uint64_t g_probe_pending_id = 0;
+uint64_t g_probe_done_id = 0;
+uint64_t g_probe_abandoned_id = 0;
+ps5vol::host::OutputProfile g_probe_profile;
+ps5vol::host::OutputConfig g_probe_cfg;
+NetBridgeProbeResult g_probe_result;
+
+void wake_worker() {
+  pthread_mutex_lock(&g_wake_mu);
+  const int fd = g_wake_write_fd.load(std::memory_order_acquire);
+  if (fd >= 0) {
+    const char byte = 1;
+    const ssize_t ignored = write(fd, &byte, 1);
+    (void)ignored; /* EAGAIN just means a wake is already pending */
+  }
+  pthread_mutex_unlock(&g_wake_mu);
+}
 
 /* Raw primary-controller button capture from the watcher (UDP 39033). */
 pthread_mutex_t g_raw_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -258,33 +295,50 @@ void update_raw_buttons(uint32_t mask, uint32_t session, bool tagged,
 
 void publish_state() {
   NetBridgeState next{};
-  const auto &cfg = g_wiim.config();
-  snprintf(next.wiim_ip, sizeof(next.wiim_ip), "%s", cfg.ip.c_str());
-  snprintf(next.wiim_scheme, sizeof(next.wiim_scheme), "%s",
-           cfg.scheme.c_str());
-  next.volume_step = cfg.step;
-  next.volume = g_wiim.volume();
-  next.mute = g_wiim.mute();
-  next.synced = g_wiim.synced();
+  std::string state_error;
+  int64_t sync_ms = 0;
+  int64_t error_ms = 0;
+  if (g_output) {
+    const auto &cfg = g_output->config();
+    snprintf(next.wiim_ip, sizeof(next.wiim_ip), "%s", cfg.ip.c_str());
+    snprintf(next.wiim_scheme, sizeof(next.wiim_scheme), "%s",
+             cfg.scheme.c_str());
+    next.volume_step = cfg.step;
+    const ps5vol::host::OutputState state = g_output->state();
+    next.volume = state.volume;
+    next.mute = state.mute;
+    next.synced = state.synced;
+    state_error = state.last_error;
+    sync_ms = state.last_sync_ms;
+    error_ms = state.last_error_ms;
+  }
   next.last_event = g_last_event;
-  snprintf(next.last_error, sizeof(next.last_error), "%s", g_wiim.last_error());
+  snprintf(next.last_error, sizeof(next.last_error), "%s", state_error.c_str());
   pthread_mutex_lock(&g_snapshot_mu);
   g_snapshot = next;
-  g_snapshot_sync_ms = g_wiim.last_sync_ms();
+  g_snapshot_sync_ms = sync_ms;
   g_snapshot_event_ms = g_last_event_ms;
-  g_snapshot_error_ms = g_wiim.last_error_ms();
+  g_snapshot_error_ms = error_ms;
   pthread_mutex_unlock(&g_snapshot_mu);
 }
 
 void apply_config(const Config &next) {
-  (void)g_wiim.set_config(next);
+  const uint64_t generation = ps5vol::host::output_registry().generation();
+  if (!g_output || g_output->id() != next.id ||
+      g_output_generation != generation) {
+    auto created = ps5vol::host::output_registry().create(next.id);
+    if (!created) return;
+    g_output = std::move(created);
+    g_output_generation = generation;
+  }
+  (void)g_output->configure(next);
   publish_state();
 }
 
-/* Reads wiim_ip, wiim_scheme and volume_step from config.ini into out. Does
- * not touch the active configuration; reports why the file was rejected so
- * startup/reload logs can distinguish missing, unreadable, oversize and
- * invalid-IP configs. */
+/* Reads the active output and connection settings from config.ini into out.
+ * Does not touch the active configuration; reports why the file was rejected
+ * so startup/reload logs can distinguish missing, unreadable, oversize,
+ * invalid-IP and unknown-output configs. */
 ConfigLoadResult read_config(Config &out) {
   out = Config{};
 
@@ -300,10 +354,20 @@ ConfigLoadResult read_config(Config &out) {
   const ps5vol::web::ConfigValues values = ps5vol::web::parse_config_text(text);
   if (!ps5vol::web::valid_unicast_ipv4(values.wiim_ip))
     return ConfigLoadResult::InvalidIp;
-  out.ip = values.wiim_ip;
-  out.scheme = values.wiim_scheme;
-  out.step = values.volume_step;
+  out = ps5vol::host::output_config_from_values(values);
+  if (!ps5vol::host::output_registry().has(out.id))
+    return ConfigLoadResult::UnknownOutput;
   return ConfigLoadResult::Ok;
+}
+
+void apply_output_event(char token, int64_t now) {
+  if (!g_output) return;
+  if (token == ps5vol::loopback::kTokenVolumeUp)
+    g_output->volume_up(now);
+  else if (token == ps5vol::loopback::kTokenVolumeDown)
+    g_output->volume_down(now);
+  else if (token == ps5vol::loopback::kTokenMute)
+    g_output->toggle_mute(now);
 }
 
 int open_udp_on(uint16_t port) {
@@ -331,6 +395,51 @@ void drain_wake_pipe(int fd) {
   }
 }
 
+void process_probe_request() {
+  ps5vol::host::OutputProfile profile;
+  ps5vol::host::OutputConfig cfg;
+  uint64_t id = 0;
+  pthread_mutex_lock(&g_probe_mu);
+  if (g_probe_pending_id == 0 || g_probe_pending_id == g_probe_done_id) {
+    pthread_mutex_unlock(&g_probe_mu);
+    return;
+  }
+  id = g_probe_pending_id;
+  profile = g_probe_profile;
+  cfg = g_probe_cfg;
+  pthread_mutex_unlock(&g_probe_mu);
+
+  NetBridgeProbeResult result;
+  auto backend = ps5vol::host::create_platform_http_profile_output(profile);
+  if (!backend) {
+    result.error = "could not create output";
+  } else {
+    (void)backend->configure(cfg);
+    if (!backend->open()) {
+      result.error = "could not open output";
+    } else if (!backend->sync()) {
+      const ps5vol::host::OutputState state = backend->state();
+      result.error =
+          state.last_error.empty() ? "probe failed" : state.last_error;
+    } else {
+      const ps5vol::host::OutputState state = backend->state();
+      result.ok = true;
+      result.volume = state.volume;
+      result.mute = state.mute;
+    }
+  }
+
+  pthread_mutex_lock(&g_probe_mu);
+  g_probe_result = result;
+  g_probe_done_id = id;
+  if (g_probe_abandoned_id == id) {
+    g_probe_abandoned_id = 0;
+    g_probe_busy = false;
+  }
+  pthread_cond_broadcast(&g_probe_cv);
+  pthread_mutex_unlock(&g_probe_mu);
+}
+
 void *net_worker(void *) {
   int wake_fd = g_wake_read_fd;
   bool warned_config = false;
@@ -350,9 +459,11 @@ void *net_worker(void *) {
     sleep(2);
   }
   apply_config(initial);
-  LOG_INFO("ps5vol-net: WiiM at %s://%s, volume_step=%d",
-           g_wiim.config().scheme.c_str(), g_wiim.config().ip.c_str(),
-           g_wiim.config().step);
+  if (g_output)
+    LOG_INFO("ps5vol-net: %s at %s://%s, volume_step=%d",
+             g_output->display_name().c_str(),
+             g_output->config().scheme.c_str(), g_output->config().ip.c_str(),
+             g_output->config().step);
 
   int udp = -1;
   while (udp < 0) {
@@ -376,24 +487,31 @@ void *net_worker(void *) {
     LOG_INFO("ps5vol-net: listening for raw buttons on UDP %u", kRawPort);
   }
 
-  (void)g_wiim.open(); /* failures are retried by the loop below */
+  if (g_output)
+    (void)g_output->open(); /* failures are retried by the loop below */
 
   const auto handle_reload_request = [&]() {
     if (!g_reload_requested.exchange(false, std::memory_order_acq_rel)) return;
     Config next;
     const ConfigLoadResult result = read_config(next);
     if (result == ConfigLoadResult::Ok) {
-      const bool endpoint_changed = g_wiim.config().ip != next.ip ||
-                                    g_wiim.config().scheme != next.scheme;
-      const bool changed = !g_wiim.has_config() || endpoint_changed ||
-                           g_wiim.config().step != next.step;
+      const bool output_changed =
+          !g_output || g_output->id() != next.id ||
+          g_output_generation != ps5vol::host::output_registry().generation();
+      const bool endpoint_changed =
+          !g_output || output_changed || g_output->config().ip != next.ip ||
+          (!next.scheme.empty() && g_output->config().scheme != next.scheme);
+      const bool changed = !g_output || output_changed || endpoint_changed ||
+                           g_output->config().step != next.step;
       if (changed) {
         apply_config(next);
-        LOG_INFO("ps5vol-net: reloaded config: WiiM at %s://%s, "
-                 "volume_step=%d%s",
-                 g_wiim.config().scheme.c_str(), g_wiim.config().ip.c_str(),
-                 g_wiim.config().step,
-                 endpoint_changed ? " (reconnecting)" : "");
+        if (g_output)
+          LOG_INFO("ps5vol-net: reloaded config: %s at %s://%s, "
+                   "volume_step=%d%s",
+                   g_output->display_name().c_str(),
+                   g_output->config().scheme.c_str(),
+                   g_output->config().ip.c_str(), g_output->config().step,
+                   endpoint_changed ? " (reconnecting)" : "");
       }
     } else {
       LOG_WARN("ps5vol-net: config reload rejected (%s); keeping previous "
@@ -404,6 +522,7 @@ void *net_worker(void *) {
   };
 
   for (;;) {
+    process_probe_request();
     handle_reload_request();
     if (udp < 0) {
       udp = open_udp_on(kEventPort);
@@ -429,9 +548,12 @@ void *net_worker(void *) {
     }
 
     const int64_t deadline_now = monotonic_ms();
-    const int64_t next_due = g_wiim.synced()
-                                 ? g_wiim.last_sync_ms() + kSyncIdleMs
-                                 : g_wiim.last_attempt_ms() + kSyncMaxAgeMs;
+    int64_t next_due = deadline_now;
+    if (g_output) {
+      const ps5vol::host::OutputState state = g_output->state();
+      next_due = state.synced ? state.last_sync_ms + kSyncIdleMs
+                              : state.last_attempt_ms + kSyncMaxAgeMs;
+    }
     int timeout_ms = 0;
     if (next_due > deadline_now) {
       const int64_t wait = next_due - deadline_now;
@@ -480,6 +602,7 @@ void *net_worker(void *) {
         pthread_mutex_unlock(&g_wake_mu);
       } else if (rev & POLLIN) {
         drain_wake_pipe(wake_fd);
+        process_probe_request();
         handle_reload_request();
       }
     }
@@ -496,7 +619,7 @@ void *net_worker(void *) {
         for (ssize_t i = 0; i < n; ++i) {
           const int64_t event_now = monotonic_ms();
           note_event(buf[i], event_now);
-          g_wiim.process_event(buf[i], event_now);
+          apply_output_event(buf[i], event_now);
         }
         publish_state();
       }
@@ -540,17 +663,20 @@ void *net_worker(void *) {
     }
 
     int64_t now = monotonic_ms();
-    if (g_wiim.synced() && now - g_wiim.last_sync_ms() >= kSyncIdleMs) {
-      if (g_wiim.is_open() || g_wiim.open())
-        g_wiim.sync_status();
-      else
-        g_wiim.mark_unsynced(monotonic_ms());
-      publish_state();
-    } else if (!g_wiim.synced() &&
-               now - g_wiim.last_attempt_ms() >= kSyncMaxAgeMs) {
-      g_wiim.note_attempt(now);
-      if (g_wiim.is_open() || g_wiim.open()) g_wiim.sync_status();
-      publish_state();
+    if (g_output) {
+      const ps5vol::host::OutputState state = g_output->state();
+      if (state.synced && now - state.last_sync_ms >= kSyncIdleMs) {
+        if (g_output->is_open() || g_output->open())
+          g_output->sync();
+        else
+          g_output->mark_unsynced(monotonic_ms());
+        publish_state();
+      } else if (!state.synced &&
+                 now - state.last_attempt_ms >= kSyncMaxAgeMs) {
+        g_output->note_attempt(now);
+        if (g_output->is_open() || g_output->open()) g_output->sync();
+        publish_state();
+      }
     }
   }
 }
@@ -608,14 +734,55 @@ void net_bridge_get_state(NetBridgeState *out) {
 
 void net_bridge_request_reload(void) {
   g_reload_requested.store(true, std::memory_order_release);
-  pthread_mutex_lock(&g_wake_mu);
-  const int fd = g_wake_write_fd.load(std::memory_order_acquire);
-  if (fd >= 0) {
-    const char byte = 1;
-    const ssize_t ignored = write(fd, &byte, 1);
-    (void)ignored; /* EAGAIN just means a wake is already pending */
+  wake_worker();
+}
+
+bool net_bridge_probe_output(const ps5vol::host::OutputProfile &profile,
+                             const ps5vol::host::OutputConfig &cfg,
+                             NetBridgeProbeResult *out) {
+  if (!out) return false;
+  *out = NetBridgeProbeResult{};
+
+  pthread_mutex_lock(&g_probe_mu);
+  if (g_probe_busy) {
+    pthread_mutex_unlock(&g_probe_mu);
+    out->error = "another output probe is in progress";
+    return false;
   }
-  pthread_mutex_unlock(&g_wake_mu);
+  g_probe_busy = true;
+  const uint64_t id = ++g_probe_next_id;
+  g_probe_pending_id = id;
+  g_probe_profile = profile;
+  g_probe_cfg = cfg;
+  g_probe_result = NetBridgeProbeResult{};
+  pthread_mutex_unlock(&g_probe_mu);
+  wake_worker();
+
+  struct timespec deadline {};
+  clock_gettime(CLOCK_REALTIME, &deadline);
+  deadline.tv_sec += 4;
+  deadline.tv_nsec += 500 * 1000 * 1000;
+  if (deadline.tv_nsec >= 1000000000) {
+    deadline.tv_sec += 1;
+    deadline.tv_nsec -= 1000000000;
+  }
+
+  pthread_mutex_lock(&g_probe_mu);
+  while (g_probe_done_id != id) {
+    const int rc = pthread_cond_timedwait(&g_probe_cv, &g_probe_mu, &deadline);
+    if (rc == ETIMEDOUT) break;
+  }
+  const bool completed = g_probe_done_id == id;
+  if (completed) {
+    *out = g_probe_result;
+    g_probe_busy = false;
+    g_probe_abandoned_id = 0;
+  } else {
+    out->error = "output probe timed out";
+    g_probe_abandoned_id = id;
+  }
+  pthread_mutex_unlock(&g_probe_mu);
+  return completed && out->ok;
 }
 
 void net_bridge_arm_raw_capture(bool start, RawInputState *snapshot) {

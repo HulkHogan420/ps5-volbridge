@@ -32,7 +32,7 @@ Options:
   --host <ip>        PS5 LAN address (or set PS5_HOST)
   --engine <url>     ps5upload engine URL (or set PS5UPLOAD_URL)
                      default: http://127.0.0.1:19113
-  --version <tag>    Release tag to download, e.g. v2.0.0 (default: latest)
+  --version <tag>    Release tag to download, e.g. v2.1.0 (default: latest)
   --file <path>      Install a local volbridge.elf instead of downloading
   --allow-unverified Download without SHA-256 verification (not recommended)
   --uninstall        Remove local/volbridge from autoload and Payload Manager
@@ -41,7 +41,7 @@ Options:
 
 After installing, reboot the PS5, wait about two minutes, then open the PS5
 Volume Bridge tile in the Media tab (or http://<PS5_IP>:8085/) and use
-Discover WiiM on the settings page.
+Discover devices on LAN on the settings page.
 EOF
 }
 
@@ -286,6 +286,6 @@ Installed. Next steps:
   1. Reboot the PS5.
   2. Wait about two minutes for the ready notification.
   3. Open the PS5 Volume Bridge tile in the Media tab, or http://${HOST}:8085/.
-  4. Enter the WiiM IP (try "Discover WiiM on LAN") and click Save & apply.
+  4. Enter the amplifier IP (try "Discover devices on LAN") and click Save & apply.
 EOF
 fi

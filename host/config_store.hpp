@@ -19,7 +19,7 @@ public:
                                      bool allow_cached_stat = false);
   bool write(const std::string &ip, int step, const std::string &scheme,
              const std::string &modifier, const std::string &axis,
-             const std::string &pin_hash);
+             const std::string &pin_hash, const std::string &output = "");
   bool write_values(const ps5vol::web::ConfigValues &values);
   void invalidate();
   void migrate_legacy_pin();

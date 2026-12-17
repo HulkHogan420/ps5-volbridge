@@ -3,6 +3,8 @@
 #include "discover.hpp"
 #include "home_tile.hpp"
 #include "net_bridge.hpp"
+#include "outputs/output_registry.hpp"
+#include "outputs/profile_store.hpp"
 #include "runtime_status.hpp"
 #include "settings_server.hpp"
 #include "version.hpp"
@@ -28,6 +30,8 @@
 
 namespace {
 
+using ps5vol::host::OutputDescriptor;
+
 bool g_tile_on = true;
 bool g_tile_busy = false;
 std::string g_tile_error = "failed: \"bad\"";
@@ -35,7 +39,9 @@ int g_reload_count = 0;
 char g_last_event_sent = 0;
 bool g_raw_capture_started = false;
 int g_raw_capture_calls = 0;
+int g_output_reloads = 0;
 NetBridgeState g_state{};
+std::vector<OutputDescriptor> g_outputs;
 
 void write_file(const std::string &path, const std::string &text) {
   FILE *f = fopen(path.c_str(), "wb");
@@ -218,10 +224,11 @@ public:
     g_last_event_sent = event;
     return true;
   }
-  std::string discover_wiim_json(int) override {
+  std::string discover_json(int) override {
     return "[{\"ip\":\"192.168.1.50\",\"name\":\"Test\","
            "\"model\":\"WiiM Amp\",\"manufacturer\":\"Linkplay\","
-           "\"uuid\":\"abc\"}]";
+           "\"uuid\":\"abc\",\"matches\":[{\"id\":\"wiim\","
+           "\"name\":\"WiiM / Linkplay\",\"builtin\":true}]}]";
   }
   ps5vol::RuntimeStatus runtime_status() override {
     ps5vol::RuntimeStatus status;
@@ -238,6 +245,43 @@ public:
     tile.busy = g_tile_busy;
     tile.error = g_tile_error;
     return tile;
+  }
+  std::vector<OutputDescriptor> list_outputs() override { return g_outputs; }
+  void reload_outputs() override {
+    ++g_output_reloads;
+    g_outputs.clear();
+    OutputDescriptor wiim;
+    wiim.id = "wiim";
+    wiim.display_name = "WiiM";
+    wiim.builtin = true;
+    wiim.capabilities.supports_mute = true;
+    wiim.capabilities.supports_discovery = true;
+    g_outputs.push_back(wiim);
+    std::vector<ps5vol::host::ProfileLoadError> errors;
+    const auto profiles = ps5vol::host::load_output_profiles(
+        ps5vol::host::output_profiles_dir(), errors);
+    for (const auto &profile : profiles) {
+      OutputDescriptor desc;
+      desc.id = "custom:" + profile.id;
+      desc.display_name = profile.name;
+      desc.builtin = false;
+      desc.capabilities.builtin = false;
+      desc.capabilities.supports_mute = profile.has_mute_commands();
+      g_outputs.push_back(desc);
+    }
+  }
+  ps5vol::host::OutputProbeResult
+  probe_output(const ps5vol::host::OutputProfile &profile,
+               const ps5vol::host::OutputConfig &cfg) override {
+    ps5vol::host::OutputProbeResult result;
+    if (cfg.ip != "192.168.1.50") {
+      result.error = "unreachable";
+      return result;
+    }
+    result.ok = true;
+    result.volume = profile.volume_min == 0 ? 42 : 7;
+    result.mute = 1;
+    return result;
   }
 };
 
@@ -346,9 +390,12 @@ int main() {
                   "future_setting=keep-me\n");
   const int port = find_free_port();
   setenv("PS5VOL_CONFIG_PATH", cfg.c_str(), 1);
+  const std::string outputs_dir = dir_path + "/outputs";
+  setenv("PS5VOL_OUTPUTS_DIR", outputs_dir.c_str(), 1);
   const std::string port_text = std::to_string(port);
   setenv("PS5VOL_SETTINGS_PORT", port_text.c_str(), 1);
   init_net_state();
+  g_backend.reload_outputs();
   assert(ps5vol::host::settings_server_start(
              g_backend, ps5vol::host::config_store()) == 0);
 
@@ -366,6 +413,7 @@ int main() {
   assert(r.status == 200);
   assert(r.body.find(std::string("\"version\":\"") + ps5vol::kVersion + "\"") !=
          std::string::npos);
+  assert(r.body.find("\"output\":\"wiim\"") != std::string::npos);
   assert(r.body.find("\"wiim_ip\":\"192.168.1.50\"") != std::string::npos);
   assert(r.body.find("\"wiim_scheme\":\"https\"") != std::string::npos);
   assert(r.body.find("\"volume_step\":1") != std::string::npos);
@@ -412,7 +460,8 @@ int main() {
   // Valid save preserves unknown keys/comments and sets mode 0600.
   const std::string save_body =
       "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5"
-      "&control_modifier=l1%2Br1&control_axis=dpad&new_pin=secret1";
+      "&control_modifier=l1%2Br1&control_axis=dpad&new_pin=secret1"
+      "&output=wiim";
   r = request(port, "POST", "/api/config", save_body);
   assert(r.status == 200);
   assert(g_reload_count > 0);
@@ -424,6 +473,7 @@ int main() {
   assert(text.find("volume_step=5\n") != std::string::npos);
   assert(text.find("control_modifier=l1+r1\n") != std::string::npos);
   assert(text.find("control_axis=dpad\n") != std::string::npos);
+  assert(text.find("output=wiim\n") != std::string::npos);
   assert(text.find("settings_pin=secret1") == std::string::npos);
   assert(text.find("settings_pin_hash=pbkdf2-sha256$") != std::string::npos);
   {
@@ -467,6 +517,11 @@ int main() {
   assert(request(port, "POST", "/api/config",
                  "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5"
                  "&control_modifier=up&control_axis=dpad",
+                 "DEFAULT", pin_hdr)
+             .status == 400);
+  assert(request(port, "POST", "/api/config",
+                 "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5"
+                 "&output=bad%2Fid",
                  "DEFAULT", pin_hdr)
              .status == 400);
   assert(request(port, "POST", "/api/config",
@@ -593,8 +648,91 @@ int main() {
   r = request(port, "GET", "/api/discover");
   assert(r.status == 200 &&
          r.body.find("\"ip\":\"192.168.1.50\"") != std::string::npos);
+  assert(r.body.find("\"matches\":[{\"id\":\"wiim\"") != std::string::npos);
   assert(request(port, "GET", "/missing").status == 404);
   assert(request(port, "PUT", "/api/config").status == 405);
+
+  // Output listing and custom profile CRUD/test API.
+  const std::string profile_json =
+      "{\n"
+      "  \"schema\": 1,\n"
+      "  \"id\": \"test-amp\",\n"
+      "  \"name\": \"Test Amp\",\n"
+      "  \"status\": {\"path\": \"/status\", "
+      "\"volume\": {\"type\": \"json\", \"path\": \"volume\"}, "
+      "\"mute\": {\"type\": \"json\", \"path\": \"muted\"}},\n"
+      "  \"commands\": {\n"
+      "    \"volume_up\": [{\"path\": \"/up\"}],\n"
+      "    \"volume_down\": [{\"path\": \"/down\"}]\n"
+      "  }\n"
+      "}\n";
+  r = request(port, "GET", "/api/outputs");
+  assert(r.status == 200);
+  assert(r.body.find("\"active\":\"wiim\"") != std::string::npos);
+  assert(r.body.find("\"id\":\"wiim\"") != std::string::npos);
+  r = request(port, "GET", "/api/outputs/wiim");
+  assert(r.status == 200 && r.body.find("\"raw\":null") != std::string::npos);
+
+  auto probe_body = [&](const std::string &ip) {
+    return "{\"ip\":\"" + ip +
+           "\",\"scheme\":\"http\",\"port\":0,\"step\":1,\"profile\":" +
+           profile_json + "}";
+  };
+  r = request(port, "POST", "/api/outputs/test", probe_body("192.168.1.50"));
+  assert(r.status == 200);
+  assert(r.body.find("\"ok\":true") != std::string::npos);
+  assert(r.body.find("\"volume\":42") != std::string::npos);
+  assert(r.body.find("\"mute\":1") != std::string::npos);
+  assert(request(port, "POST", "/api/outputs/test", probe_body("192.168.1.51"))
+             .status == 502);
+  assert(request(port, "POST", "/api/outputs/test",
+                 "{\"ip\":\"bad\",\"profile\":" + profile_json + "}")
+             .status == 400);
+  assert(request(port, "POST", "/api/outputs/test",
+                 "{\"ip\":\"192.168.1.50\",\"profile\":\"{bad\"}")
+             .status == 400);
+
+  const int reloads_before = g_output_reloads;
+  r = request(port, "POST", "/api/outputs/custom:test-amp", profile_json);
+  assert(r.status == 200);
+  assert(g_output_reloads == reloads_before + 1);
+  struct stat out_st {};
+  assert(stat((outputs_dir + "/test-amp.json").c_str(), &out_st) == 0);
+  assert((out_st.st_mode & 0777) == 0600);
+  r = request(port, "GET", "/api/outputs");
+  assert(r.status == 200);
+  assert(r.body.find("\"id\":\"custom:test-amp\"") != std::string::npos);
+  r = request(port, "GET", "/api/outputs/test-amp");
+  assert(r.status == 200 && r.body.find("test-amp") != std::string::npos);
+  assert(r.body.find("\"raw\":\"") != std::string::npos);
+  assert(
+      request(port, "POST", "/api/outputs/custom:other", profile_json).status ==
+      400);
+  assert(request(port, "DELETE", "/api/outputs/wiim").status == 400);
+  assert(request(port, "POST", "/api/config",
+                 "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5"
+                 "&output=custom:test-amp")
+             .status == 200);
+  assert(request(port, "DELETE", "/api/outputs/custom:test-amp").status == 409);
+  assert(request(port, "DELETE", "/api/outputs/custom:test-amp", "", "DEFAULT",
+                 "Origin: http://evil.example\r\n")
+             .status == 403);
+  assert(request(port, "POST", "/api/config",
+                 "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5"
+                 "&output=unknown-amp")
+             .status == 400);
+  assert(request(port, "POST", "/api/config",
+                 "wiim_ip=192.168.1.60&wiim_scheme=http&volume_step=5"
+                 "&output=wiim")
+             .status == 200);
+  assert(g_output_reloads == reloads_before + 1); /* delete only below */
+  r = request(port, "DELETE", "/api/outputs/custom:test-amp");
+  assert(r.status == 200);
+  assert(g_output_reloads == reloads_before + 2);
+  assert(stat((outputs_dir + "/test-amp.json").c_str(), &out_st) != 0);
+  assert(request(port, "GET", "/api/outputs/custom:test-amp").status == 404);
+  r = request(port, "GET", "/api/outputs");
+  assert(r.body.find("custom:test-amp") == std::string::npos);
 
   // A legacy plaintext PIN still unlocks the page and is migrated to a salted
   // hash on the next config save.

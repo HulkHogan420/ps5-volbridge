@@ -189,7 +189,9 @@ std::string quote_json(const std::string &s) {
 
 constexpr int64_t kDiscoverCacheTtlMs = 4000;
 
-std::string discover_wiim_json_uncached(int timeout_ms) {
+std::string discover_json_uncached(
+    int timeout_ms,
+    const std::vector<ps5vol::host::DiscoverableOutput> &outputs) {
   if (timeout_ms < 500) timeout_ms = 500;
   const int64_t start_ms = now_ms();
   const int64_t deadline = start_ms + timeout_ms;
@@ -286,22 +288,43 @@ std::string discover_wiim_json_uncached(int timeout_ms) {
     const std::string name = xml_tag(body, "friendlyName");
     const std::string model = xml_tag(body, "modelName");
     const std::string manufacturer = xml_tag(body, "manufacturer");
+    const std::string model_number = xml_tag(body, "modelNumber");
+    const std::string model_description = xml_tag(body, "modelDescription");
+    const std::string serial_number = xml_tag(body, "serialNumber");
+    const std::string device_type = xml_tag(body, "deviceType");
     std::string uuid = xml_tag(body, "UDN");
     if (uuid.rfind("uuid:", 0) == 0) uuid.erase(0, 5);
-    const std::string lower_name = ps5vol::discover::lower(name);
-    const std::string lower_model = ps5vol::discover::lower(model);
-    const std::string lower_manufacturer =
-        ps5vol::discover::lower(manufacturer);
-    if (lower_manufacturer.find("linkplay") == std::string::npos &&
-        lower_model.find("wiim") == std::string::npos &&
-        lower_name.find("wiim") == std::string::npos)
-      continue;
+
+    std::string matches;
+    bool any_match = false;
+    for (const ps5vol::host::DiscoverableOutput &out : outputs) {
+      bool out_matched = false;
+      for (const ps5vol::discover::DiscoveryRule &rule : out.rules) {
+        if (ps5vol::discover::discovery_rule_matches(rule, manufacturer, model,
+                                                     name)) {
+          out_matched = true;
+          break;
+        }
+      }
+      if (!out_matched) continue;
+      if (any_match) matches += ",";
+      any_match = true;
+      matches += "{\"id\":" + quote_json(out.id) +
+                 ",\"name\":" + quote_json(out.display_name) +
+                 ",\"builtin\":" + (out.builtin ? "true" : "false") + "}";
+    }
+    if (!any_match) continue;
     if (!first) json += ",";
     first = false;
     json += "{\"ip\":" + quote_json(ip) + ",\"name\":" + quote_json(name) +
             ",\"model\":" + quote_json(model) +
             ",\"manufacturer\":" + quote_json(manufacturer) +
-            ",\"uuid\":" + quote_json(uuid) + "}";
+            ",\"uuid\":" + quote_json(uuid) +
+            ",\"model_number\":" + quote_json(model_number) +
+            ",\"model_description\":" + quote_json(model_description) +
+            ",\"serial_number\":" + quote_json(serial_number) +
+            ",\"device_type\":" + quote_json(device_type) + ",\"matches\":[" +
+            matches + "]}";
   }
   json += "]";
   return json;
@@ -316,7 +339,9 @@ DiscoveryService &discovery_service() {
   return service;
 }
 
-std::string DiscoveryService::discover(int timeout_ms) {
+std::string
+DiscoveryService::discover(int timeout_ms,
+                           const std::vector<DiscoverableOutput> &outputs) {
   /* Serialize discovery and cache the result briefly so a few rapid clicks
    * (or several clients) cannot each burn the full scan budget. */
   pthread_mutex_lock(&cache_mu_);
@@ -326,11 +351,18 @@ std::string DiscoveryService::discover(int timeout_ms) {
     pthread_mutex_unlock(&cache_mu_);
     return cached;
   }
-  const std::string result = discover_wiim_json_uncached(timeout_ms);
+  const std::string result = discover_json_uncached(timeout_ms, outputs);
   cache_json_ = result;
   cache_ms_ = now_ms();
   pthread_mutex_unlock(&cache_mu_);
   return result;
+}
+
+void DiscoveryService::invalidate() {
+  pthread_mutex_lock(&cache_mu_);
+  cache_json_.clear();
+  cache_ms_ = 0;
+  pthread_mutex_unlock(&cache_mu_);
 }
 
 } // namespace ps5vol::host

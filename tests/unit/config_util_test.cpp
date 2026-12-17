@@ -149,6 +149,27 @@ int main() {
          ConfigReadStatus::Missing);
   unlink(p.c_str());
 
+  // Optional output backend selection is preserved with comments/unknown keys.
+  assert(valid_output_id("wiim"));
+  assert(valid_output_id("custom:living-room.v2"));
+  assert(!valid_output_id(""));
+  assert(!valid_output_id("bad/output"));
+  assert(!valid_output_id("bad id"));
+  ConfigValues with_output;
+  with_output.output = "custom:living-room";
+  with_output.wiim_ip = "192.168.1.60";
+  const std::string output_cfg =
+      render_config("# keep\noutput=wiim\nunknown=x\n", with_output);
+  assert(output_cfg.find("# keep\n") == 0);
+  assert(output_cfg.find("output=custom:living-room\n") != std::string::npos);
+  assert(count(output_cfg, "output=") == 1);
+  assert(output_cfg.find("unknown=x\n") != std::string::npos);
+  assert(parse_config_text(output_cfg).output == "custom:living-room");
+  const ConfigValues invalid_output = parse_config_text("output=bad/id\n");
+  assert(invalid_output.output.empty());
+  assert(render_config("output=wiim\n", ConfigValues{}).find("output=") ==
+         std::string::npos);
+
   printf("config util tests passed\n");
   return 0;
 }

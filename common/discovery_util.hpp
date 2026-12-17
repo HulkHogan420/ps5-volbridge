@@ -7,8 +7,24 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace ps5vol::discover {
+
+/* Match rule shared by built-in adapters and custom profile `discovery`
+ * blocks. Each non-empty category is a list of case-insensitive substrings
+ * (any pattern in a category may match); every configured category must
+ * match. A rule with no patterns matches nothing. */
+struct DiscoveryRule {
+  std::vector<std::string> manufacturer;
+  std::vector<std::string> model;
+  std::vector<std::string> name;
+};
+
+inline bool discovery_rule_has_patterns(const DiscoveryRule &rule) {
+  return !rule.manufacturer.empty() || !rule.model.empty() ||
+         !rule.name.empty();
+}
 
 inline std::string trim(const std::string &s) {
   size_t a = 0;
@@ -31,6 +47,29 @@ inline std::string lower(std::string s) {
 
 inline bool contains_ci(const std::string &haystack, const char *needle) {
   return lower(haystack).find(lower(needle)) != std::string::npos;
+}
+
+inline bool
+discovery_pattern_list_matches(const std::string &value,
+                               const std::vector<std::string> &patterns) {
+  if (patterns.empty()) return true;
+  const std::string haystack = lower(value);
+  for (const std::string &pattern : patterns) {
+    const std::string needle = lower(pattern);
+    if (!needle.empty() && haystack.find(needle) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
+inline bool discovery_rule_matches(const DiscoveryRule &rule,
+                                   const std::string &manufacturer,
+                                   const std::string &model,
+                                   const std::string &name) {
+  if (!discovery_rule_has_patterns(rule)) return false;
+  return discovery_pattern_list_matches(manufacturer, rule.manufacturer) &&
+         discovery_pattern_list_matches(model, rule.model) &&
+         discovery_pattern_list_matches(name, rule.name);
 }
 
 inline bool extract_header(const std::string &text, const char *name,

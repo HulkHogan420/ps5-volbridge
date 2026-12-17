@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "id": "generic-http-amp",
+  "name": "Generic HTTP Amp",
+  "description": "Example JSON API: GET /api/status and POST /api/volume, /api/mute.",
+  "base": {
+    "scheme": "http",
+    "port": 80,
+    "path": ""
+  },
+  "volume": {
+    "min": 0,
+    "max": 100,
+    "unmute_on_volume": true
+  },
+  "status": {
+    "method": "GET",
+    "path": "/api/status",
+    "volume": {
+      "type": "json",
+      "path": "volume"
+    },
+    "mute": {
+      "type": "json",
+      "path": "muted"
+    }
+  },
+  "commands": {
+    "volume_up": [
+      {
+        "method": "POST",
+        "path": "/api/volume",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"volume\":{target}}"
+      }
+    ],
+    "volume_down": [
+      {
+        "method": "POST",
+        "path": "/api/volume",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"volume\":{target}}"
+      }
+    ],
+    "mute_on": [
+      {
+        "method": "POST",
+        "path": "/api/mute",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"muted\":true}"
+      }
+    ],
+    "mute_off": [
+      {
+        "method": "POST",
+        "path": "/api/mute",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "body": "{\"muted\":false}"
+      }
+    ]
+  }
+}

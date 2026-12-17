@@ -4,6 +4,7 @@
 #include "discover.hpp"
 #include "home_tile.hpp"
 #include "net_bridge.hpp"
+#include "outputs/output_loader.hpp"
 #include "runtime_status.hpp"
 
 namespace ps5vol::host {
@@ -22,13 +23,38 @@ public:
     net_bridge_arm_raw_capture(start, snapshot);
   }
   bool send_event(char event) override { return net_bridge_send_event(event); }
-  std::string discover_wiim_json(int timeout_ms) override {
-    return discovery_service().discover(timeout_ms);
+  std::string discover_json(int timeout_ms) override {
+    std::vector<DiscoverableOutput> outputs;
+    for (const OutputDescriptor &desc : output_registry().list()) {
+      if (desc.discovery_rules.empty()) continue;
+      DiscoverableOutput item;
+      item.id = desc.id;
+      item.display_name = desc.display_name;
+      item.builtin = desc.builtin;
+      item.rules = desc.discovery_rules;
+      outputs.push_back(std::move(item));
+    }
+    return discovery_service().discover(timeout_ms, outputs);
   }
   RuntimeStatus runtime_status() override {
     return ps5vol::runtime_status_get();
   }
   HomeTileState tile_state() override { return home_tile_service().state(); }
+  std::vector<OutputDescriptor> list_outputs() override {
+    return output_registry().list();
+  }
+  void reload_outputs() override { reload_output_profiles_from_disk(); }
+  OutputProbeResult probe_output(const OutputProfile &profile,
+                                 const OutputConfig &cfg) override {
+    NetBridgeProbeResult probed;
+    (void)net_bridge_probe_output(profile, cfg, &probed);
+    OutputProbeResult result;
+    result.ok = probed.ok;
+    result.volume = probed.volume;
+    result.mute = probed.mute;
+    result.error = probed.error;
+    return result;
+  }
 };
 
 } // namespace

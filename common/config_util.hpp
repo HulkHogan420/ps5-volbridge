@@ -23,10 +23,23 @@ namespace ps5vol::web {
 
 constexpr size_t kConfigMaxBytes = 16384;
 
+inline bool valid_output_id(const std::string &id) {
+  if (id.empty() || id.size() > 64) return false;
+  for (const unsigned char c : id) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '_' || c == '-' ||
+                    c == '.' || c == ':';
+    if (!ok) return false;
+  }
+  return true;
+}
+
 struct ConfigValues {
+  std::string output; /* empty = legacy implicit "wiim" */
   std::string wiim_ip;
   int volume_step = 1;
   std::string wiim_scheme = "https";
+  bool wiim_scheme_set = false;
   std::string control_modifier = "r3";
   std::string control_axis = "right_y";
   std::string settings_pin;      /* legacy plaintext PIN from old config.ini */
@@ -130,13 +143,19 @@ inline ConfigValues parse_config_text(const std::string &text) {
     const auto key_is = [&](const char *name, size_t name_len) {
       return klen == name_len && text.compare(ka, klen, name) == 0;
     };
-    if (key_is("wiim_ip", 7)) {
+    if (key_is("output", 6)) {
+      const std::string value(text, va, vlen);
+      if (valid_output_id(value)) v.output = value;
+    } else if (key_is("wiim_ip", 7)) {
       v.wiim_ip.assign(text, va, vlen);
     } else if (key_is("wiim_scheme", 11)) {
-      if (vlen == 4 && text.compare(va, 4, "http") == 0)
+      if (vlen == 4 && text.compare(va, 4, "http") == 0) {
         v.wiim_scheme = "http";
-      else if (vlen == 5 && text.compare(va, 5, "https") == 0)
+        v.wiim_scheme_set = true;
+      } else if (vlen == 5 && text.compare(va, 5, "https") == 0) {
         v.wiim_scheme = "https";
+        v.wiim_scheme_set = true;
+      }
     } else if (key_is("volume_step", 11) || key_is("step", 4)) {
       if (vlen == 0 || vlen > 2) continue;
       int step = 0;
@@ -182,11 +201,14 @@ inline ConfigValues parse_config_text(const std::string &text) {
 inline std::string render_config(const std::string &existing,
                                  const ConfigValues &v) {
   std::string out;
-  bool have_ip = false, have_step = false, have_mod = false, have_axis = false;
+  bool have_output = false, have_ip = false, have_step = false;
+  bool have_mod = false, have_axis = false;
   bool have_scheme = false;
   bool seen_any_pin = false;
 
   const auto canonical_line = [&](const std::string &key) -> std::string {
+    if (key == "output")
+      return v.output.empty() ? "" : "output=" + v.output + "\n";
     if (key == "wiim_ip") return "wiim_ip=" + v.wiim_ip + "\n";
     if (key == "volume_step" || key == "step")
       return "volume_step=" + std::to_string(v.volume_step) + "\n";
@@ -209,8 +231,8 @@ inline std::string render_config(const std::string &existing,
     if (eq != std::string::npos) {
       std::string key = line.substr(0, eq);
       trim_config_line(key);
-      if (key == "wiim_ip" || key == "volume_step" || key == "step" ||
-          key == "control_modifier" || key == "control_axis" ||
+      if (key == "output" || key == "wiim_ip" || key == "volume_step" ||
+          key == "step" || key == "control_modifier" || key == "control_axis" ||
           key == "wiim_scheme" || key == "settings_pin" ||
           key == "settings_pin_hash") {
         if (key == "settings_pin" || key == "settings_pin_hash") {
@@ -221,7 +243,9 @@ inline std::string render_config(const std::string &existing,
           continue;
         }
         bool *already = nullptr;
-        if (key == "wiim_ip")
+        if (key == "output")
+          already = &have_output;
+        else if (key == "wiim_ip")
           already = &have_ip;
         else if (key == "volume_step" || key == "step")
           already = &have_step;
@@ -246,6 +270,7 @@ inline std::string render_config(const std::string &existing,
   else if (out.back() != '\n')
     out += '\n';
 
+  if (!have_output && !v.output.empty()) out += "output=" + v.output + "\n";
   if (!have_ip) out += "wiim_ip=" + v.wiim_ip + "\n";
   if (!have_step) out += "volume_step=" + std::to_string(v.volume_step) + "\n";
   if (!have_scheme) out += "wiim_scheme=" + v.wiim_scheme + "\n";

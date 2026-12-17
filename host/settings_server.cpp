@@ -22,7 +22,10 @@
 #include "config_util.hpp"
 #include "home_tile.hpp"
 #include "json_util.hpp"
+#include "json_value.hpp"
 #include "net_bridge.hpp"
+#include "outputs/output_config.hpp"
+#include "outputs/profile_store.hpp"
 #include "runtime_status.hpp"
 #include "settings_util.hpp"
 #include "version.hpp"
@@ -54,7 +57,7 @@ namespace {
 
 constexpr int kPort = ps5vol::host::kSettingsPort;
 constexpr size_t kMaxHead = 8192;
-constexpr size_t kMaxBody = 4096;
+constexpr size_t kMaxBody = 40960;
 constexpr int kTimeoutSec = 5;
 constexpr int kMaxClients = 4;
 #ifdef PS5VOL_HOST_TESTS
@@ -97,12 +100,16 @@ const char *reason(int code) {
     return "Method Not Allowed";
   case 408:
     return "Request Timeout";
+  case 409:
+    return "Conflict";
   case 413:
     return "Payload Too Large";
   case 429:
     return "Too Many Requests";
   case 500:
     return "Internal Server Error";
+  case 502:
+    return "Bad Gateway";
   case 503:
     return "Service Unavailable";
   default:
@@ -155,8 +162,26 @@ void respond_error(int fd, int code, const char *message) {
   respond_json(fd, code, json);
 }
 
+void respond_error_detail(int fd, int code, const std::string &message) {
+  const std::string json =
+      "{\"ok\":false,\"error\":\"" + ps5vol::json_escape(message) + "\"}";
+  respond(fd, code, "application/json; charset=utf-8", json.data(),
+          json.size());
+}
+
 using ps5vol::canonical_modifier;
 using ps5vol::modifier_conflicts_with_axis;
+using ps5vol::host::delete_output_profile;
+using ps5vol::host::find_output_profile_file;
+using ps5vol::host::output_profiles_dir;
+using ps5vol::host::OutputConfig;
+using ps5vol::host::OutputDescriptor;
+using ps5vol::host::OutputProbeResult;
+using ps5vol::host::OutputProfile;
+using ps5vol::host::parse_output_profile_json;
+using ps5vol::host::read_output_profile_raw;
+using ps5vol::host::save_output_profile;
+using ps5vol::host::valid_output_profile_id;
 using ps5vol::web::ConfigReadStatus;
 using ps5vol::web::ConfigValues;
 using ps5vol::web::form_get;
@@ -168,6 +193,7 @@ using ps5vol::web::parse_content_length;
 using ps5vol::web::same_origin_post;
 using ps5vol::web::trim_string;
 using ps5vol::web::url_decode;
+using ps5vol::web::valid_output_id;
 using ps5vol::web::valid_pin;
 using ps5vol::web::valid_unicast_ipv4;
 
@@ -185,9 +211,12 @@ void respond_config(int fd, const ConfigValues &cfg) {
   const bool synced = configured && s.synced;
   const ps5vol::RuntimeStatus rt = g_backend->runtime_status();
   const HomeTileState tile = g_backend->tile_state();
+  const std::string output_id =
+      cfg.output.empty() ? std::string("wiim") : cfg.output;
   char head[1024];
   snprintf(head, sizeof(head),
-           "{\"version\":\"%s\",\"wiim_ip\":\"%s\",\"wiim_scheme\":\"%s\","
+           "{\"version\":\"%s\",\"output\":\"%s\",\"wiim_ip\":\"%s\","
+           "\"wiim_scheme\":\"%s\","
            "\"volume_step\":%d,\"applied_wiim_ip\":\"%s\","
            "\"applied_wiim_scheme\":\"%s\",\"applied_volume_step\":%d,"
            "\"control_modifier\":\"%s\",\"control_axis\":\"%s\","
@@ -195,11 +224,12 @@ void respond_config(int fd, const ConfigValues &cfg) {
            "\"age_ms\":%lld,\"watcher_online\":%s,\"watcher_pid\":%d,"
            "\"shell_pid\":%d,\"inject_failures\":%d,\"inject_gave_up\":%s,"
            "\"tile_on\":%s,\"tile_busy\":%s,\"tile_error\":\"",
-           ps5vol::kVersion, config_ip.c_str(), cfg.wiim_scheme.c_str(),
-           cfg.volume_step, applied_ip.c_str(), applied_scheme.c_str(),
-           applied_step, cfg.control_modifier.c_str(), cfg.control_axis.c_str(),
-           cfg.has_pin() ? "true" : "false", synced ? "true" : "false",
-           synced ? s.volume : -1, (synced && s.mute) ? "true" : "false",
+           ps5vol::kVersion, output_id.c_str(), config_ip.c_str(),
+           cfg.wiim_scheme.c_str(), cfg.volume_step, applied_ip.c_str(),
+           applied_scheme.c_str(), applied_step, cfg.control_modifier.c_str(),
+           cfg.control_axis.c_str(), cfg.has_pin() ? "true" : "false",
+           synced ? "true" : "false", synced ? s.volume : -1,
+           (synced && s.mute) ? "true" : "false",
            synced ? s.last_sync_age_ms : -1LL,
            rt.watcher_online ? "true" : "false", rt.watcher_pid, rt.shell_pid,
            rt.inject_failures, rt.inject_gave_up ? "true" : "false",
@@ -284,7 +314,7 @@ void respond_logs(int fd) {
 }
 
 void respond_discover(int fd) {
-  const std::string json = g_backend->discover_wiim_json(1800);
+  const std::string json = g_backend->discover_json(1800);
   respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
 }
 
@@ -306,6 +336,233 @@ std::string build_page() {
   const size_t pos = page.find(marker);
   if (pos != std::string::npos) page.replace(pos, marker.size(), buttons);
   return page;
+}
+
+std::string effective_output_id(const ConfigValues &cfg) {
+  return cfg.output.empty() ? std::string("wiim") : cfg.output;
+}
+
+/* Accepts `custom:<profile-id>`, `<profile-id>` (normalized to custom:) or
+ * the built-in `wiim` ID from an API route suffix. */
+std::string output_route_id(std::string raw) {
+  raw = url_decode(raw);
+  if (raw == "wiim") return raw;
+  if (raw.rfind("custom:", 0) == 0) {
+    const std::string profile_id = raw.substr(7);
+    return valid_output_profile_id(profile_id) ? raw : std::string();
+  }
+  if (valid_output_profile_id(raw)) return "custom:" + raw;
+  return std::string();
+}
+
+bool find_output_descriptor(const std::string &id, OutputDescriptor &out) {
+  const std::vector<OutputDescriptor> outputs = g_backend->list_outputs();
+  for (const OutputDescriptor &desc : outputs) {
+    if (desc.id == id) {
+      out = desc;
+      return true;
+    }
+  }
+  return false;
+}
+
+void append_output_descriptor_json(std::string &json,
+                                   const OutputDescriptor &desc) {
+  json += "{\"id\":\"" + ps5vol::json_escape(desc.id) + "\",\"name\":\"" +
+          ps5vol::json_escape(desc.display_name) +
+          "\",\"builtin\":" + (desc.builtin ? "true" : "false") +
+          ",\"supports_mute\":" +
+          (desc.capabilities.supports_mute ? "true" : "false") +
+          ",\"supports_discovery\":" +
+          (desc.capabilities.supports_discovery ? "true" : "false") +
+          ",\"volume_min\":" + std::to_string(desc.capabilities.volume_min) +
+          ",\"volume_max\":" + std::to_string(desc.capabilities.volume_max) +
+          "}";
+}
+
+void respond_outputs(int fd, const ConfigValues &cfg) {
+  const std::vector<OutputDescriptor> outputs = g_backend->list_outputs();
+  std::string json = "{\"active\":\"" +
+                     ps5vol::json_escape(effective_output_id(cfg)) +
+                     "\",\"outputs\":[";
+  for (size_t i = 0; i < outputs.size(); ++i) {
+    if (i > 0) json += ",";
+    append_output_descriptor_json(json, outputs[i]);
+  }
+  json += "]}";
+  respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
+}
+
+void respond_output_detail(int fd, const std::string &raw_id) {
+  const std::string id = output_route_id(raw_id);
+  OutputDescriptor desc;
+  if (id.empty() || !find_output_descriptor(id, desc)) {
+    respond_error(fd, 404, "output not found");
+    return;
+  }
+  std::string json = "{\"output\":";
+  append_output_descriptor_json(json, desc);
+  json += ",\"raw\":";
+  if (!desc.builtin) {
+    const std::string profile_id = id.substr(7);
+    std::string path, raw, err;
+    if (find_output_profile_file(output_profiles_dir(), profile_id, path) &&
+        read_output_profile_raw(path, raw, err))
+      json += "\"" + ps5vol::json_escape(raw) + "\"";
+    else
+      json += "null";
+  } else {
+    json += "null";
+  }
+  json += "}";
+  respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
+}
+
+bool profile_from_json_value(const ps5vol::json::Value &value,
+                             OutputProfile &profile, std::string &raw,
+                             std::string &error) {
+  if (value.is_string()) {
+    raw = value.string_value;
+    return parse_output_profile_json(raw, profile, error);
+  }
+  if (!value.is_object()) {
+    error = "profile must be a JSON object or string";
+    return false;
+  }
+  raw = ps5vol::json::stringify(value);
+  return parse_output_profile_json(raw, profile, error);
+}
+
+void handle_post_output_test(int fd, const std::string &body) {
+  ps5vol::json::Value root;
+  std::string error;
+  if (!ps5vol::json::parse(body, root, &error) || !root.is_object()) {
+    respond_error_detail(fd, 400, error.empty() ? "invalid JSON body" : error);
+    return;
+  }
+  const ps5vol::json::Value *profile_v = root.find("profile");
+  if (!profile_v) {
+    respond_error_detail(fd, 400, "missing profile");
+    return;
+  }
+  OutputProfile profile;
+  std::string raw;
+  if (!profile_from_json_value(*profile_v, profile, raw, error)) {
+    respond_error_detail(fd, 400, error);
+    return;
+  }
+  const ps5vol::json::Value *ip_v = root.find("ip");
+  if (!ip_v || !ip_v->is_string()) {
+    respond_error_detail(fd, 400, "missing ip");
+    return;
+  }
+  std::string scheme;
+  if (const ps5vol::json::Value *s = root.find("scheme")) {
+    if (!s->is_string()) {
+      respond_error_detail(fd, 400, "scheme must be a string");
+      return;
+    }
+    scheme = s->string_value;
+    trim_string(scheme);
+    if (!scheme.empty() && scheme != "http" && scheme != "https") {
+      respond_error_detail(fd, 400, "scheme must be http or https");
+      return;
+    }
+  }
+  int port = 0;
+  if (const ps5vol::json::Value *p = root.find("port")) {
+    if (!ps5vol::json::to_int(*p, port) || port < 0 || port > 65535) {
+      respond_error_detail(fd, 400, "port must be 0-65535");
+      return;
+    }
+  }
+  int step = 1;
+  if (const ps5vol::json::Value *s = root.find("step")) {
+    if (!ps5vol::json::to_int(*s, step) || step < 1 || step > 20) {
+      respond_error_detail(fd, 400, "step must be 1-20");
+      return;
+    }
+  }
+  if (!valid_unicast_ipv4(ip_v->string_value)) {
+    respond_error_detail(fd, 400, "ip must be a valid unicast IPv4 address");
+    return;
+  }
+  OutputConfig cfg;
+  cfg.id = "custom:" + profile.id;
+  cfg.ip = ip_v->string_value;
+  cfg.scheme = scheme;
+  cfg.port = port;
+  cfg.step = step;
+  const OutputProbeResult result = g_backend->probe_output(profile, cfg);
+  if (!result.ok) {
+    respond_error_detail(fd, 502,
+                         result.error.empty() ? "probe failed" : result.error);
+    return;
+  }
+  const std::string json =
+      "{\"ok\":true,\"volume\":" + std::to_string(result.volume) +
+      ",\"mute\":" + std::to_string(result.mute) + "}";
+  respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
+}
+
+void handle_post_output_save(int fd, const std::string &raw_id,
+                             const std::string &body) {
+  const std::string id = output_route_id(raw_id);
+  if (id.empty()) {
+    respond_error(fd, 400, "invalid output id");
+    return;
+  }
+  if (id.rfind("custom:", 0) != 0) {
+    respond_error_detail(fd, 400, "built-in output cannot be modified");
+    return;
+  }
+  const std::string profile_id = id.substr(7);
+  OutputProfile profile;
+  std::string error;
+  if (!parse_output_profile_json(body, profile, error)) {
+    respond_error_detail(fd, 400, error);
+    return;
+  }
+  if (profile.id != profile_id) {
+    respond_error_detail(fd, 400, "profile id does not match URL id");
+    return;
+  }
+  if (!save_output_profile(output_profiles_dir(), body, profile, error)) {
+    respond_error_detail(fd, 500, error);
+    return;
+  }
+  g_backend->reload_outputs();
+  g_backend->request_reload();
+  const std::string json =
+      "{\"ok\":true,\"id\":\"" + ps5vol::json_escape(id) + "\"}";
+  respond(fd, 200, "application/json; charset=utf-8", json.data(), json.size());
+}
+
+void handle_delete_output(int fd, const ConfigValues &cfg,
+                          const std::string &raw_id) {
+  const std::string id = output_route_id(raw_id);
+  if (id.empty()) {
+    respond_error(fd, 404, "output not found");
+    return;
+  }
+  if (id.rfind("custom:", 0) != 0) {
+    respond_error_detail(fd, 400, "built-in output cannot be deleted");
+    return;
+  }
+  if (effective_output_id(cfg) == id) {
+    respond_error_detail(fd, 409,
+                         "select another output before deleting this one");
+    return;
+  }
+  const std::string profile_id = id.substr(7);
+  std::string error;
+  if (!delete_output_profile(output_profiles_dir(), profile_id, error)) {
+    respond_error_detail(fd, error == "profile not found" ? 404 : 500, error);
+    return;
+  }
+  g_backend->reload_outputs();
+  g_backend->request_reload();
+  respond_json(fd, 200, "{\"ok\":true}");
 }
 
 void handle_post_config(int fd, const std::string &body) {
@@ -354,7 +611,21 @@ void handle_post_config(int fd, const std::string &body) {
   std::string modifier = current.control_modifier;
   std::string axis = current.control_axis;
   std::string scheme = current.wiim_scheme;
-  std::string modifier_in, axis_in, scheme_in;
+  std::string output = current.output;
+  std::string modifier_in, axis_in, scheme_in, output_in;
+  if (form_get(body, "output", output_in)) {
+    trim_string(output_in);
+    if (!valid_output_id(output_in)) {
+      respond_error(fd, 400, "invalid output id");
+      return;
+    }
+    OutputDescriptor output_desc;
+    if (!find_output_descriptor(output_in, output_desc)) {
+      respond_error_detail(fd, 400, "unknown output");
+      return;
+    }
+    output = output_in;
+  }
   if (form_get(body, "control_modifier", modifier_in)) {
     modifier = canonical_modifier(modifier_in);
     if (modifier.empty()) {
@@ -412,15 +683,17 @@ void handle_post_config(int fd, const std::string &body) {
     }
   }
 
-  if (!g_store->write(ip, (int)step, scheme, modifier, axis, pin_hash)) {
+  if (!g_store->write(ip, (int)step, scheme, modifier, axis, pin_hash,
+                      output)) {
     respond_error(fd, 500, "could not write config.ini");
     return;
   }
   g_backend->request_reload();
-  LOG_INFO("ps5vol-web: config saved (wiim=%s://%s, volume_step=%ld, "
-           "modifier=%s, axis=%s, pin_set=%s)",
-           scheme.c_str(), ip.c_str(), step, modifier.c_str(), axis.c_str(),
-           pin_hash.empty() ? "no" : "yes");
+  LOG_INFO(
+      "ps5vol-web: config saved (output=%s, wiim=%s://%s, volume_step=%ld, "
+      "modifier=%s, axis=%s, pin_set=%s)",
+      output.empty() ? "wiim" : output.c_str(), scheme.c_str(), ip.c_str(),
+      step, modifier.c_str(), axis.c_str(), pin_hash.empty() ? "no" : "yes");
   respond_json(fd, 200, "{\"ok\":true}");
 }
 
@@ -656,7 +929,8 @@ void handle_connection(int fd) {
     return;
   }
 
-  if (strcmp(method, "POST") == 0 && !same_origin_post(buf, header_end)) {
+  if ((strcmp(method, "POST") == 0 || strcmp(method, "DELETE") == 0) &&
+      !same_origin_post(buf, header_end)) {
     respond_error(fd, 403, "cross-origin request refused");
     return;
   }
@@ -717,6 +991,10 @@ void handle_connection(int fd) {
       respond_logs(fd);
     } else if (strcmp(target, "/api/discover") == 0) {
       respond_discover(fd);
+    } else if (strcmp(target, "/api/outputs") == 0) {
+      respond_outputs(fd, api_cfg);
+    } else if (strncmp(target, "/api/outputs/", 13) == 0) {
+      respond_output_detail(fd, target + 13);
     } else {
       respond_error(fd, 404, "not found");
     }
@@ -727,6 +1005,18 @@ void handle_connection(int fd) {
       handle_post_config(fd, body);
     } else if (strcmp(target, "/api/volume") == 0) {
       handle_post_volume(fd, body);
+    } else if (strcmp(target, "/api/outputs/test") == 0) {
+      handle_post_output_test(fd, body);
+    } else if (strncmp(target, "/api/outputs/", 13) == 0) {
+      handle_post_output_save(fd, target + 13, body);
+    } else {
+      respond_error(fd, 404, "not found");
+    }
+    return;
+  }
+  if (strcmp(method, "DELETE") == 0) {
+    if (strncmp(target, "/api/outputs/", 13) == 0) {
+      handle_delete_output(fd, api_cfg, target + 13);
     } else {
       respond_error(fd, 404, "not found");
     }

@@ -39,6 +39,7 @@ class FakeElement {
   set textContent(value) {
     this._textContent = String(value == null ? '' : value);
     this._innerHTML = '';
+    this.children = [];
   }
   get innerHTML() { return this._innerHTML; }
   set innerHTML(value) {
@@ -83,6 +84,7 @@ async function main() {
     pin: '',
     config: {
       version: '1.6.0',
+      output: 'wiim',
       wiim_ip: '192.168.1.50',
       wiim_scheme: 'https',
       applied_wiim_ip: '192.168.1.50',
@@ -113,6 +115,7 @@ async function main() {
     configGetCalls: 0,
     configError: '',
     discoverError: '',
+    discoverResult: [],
     learnError: '',
     holdConfig: false,
     heldConfig: [],
@@ -120,6 +123,19 @@ async function main() {
     heldLearn: [],
     learnStarts: 0,
     learnPayload: { current_mask: 0, chord_mask: 0, completed_seq: 0 },
+    outputs: [
+      {
+        id: 'wiim',
+        name: 'WiiM',
+        builtin: true,
+        supports_mute: true,
+        supports_discovery: true,
+        volume_min: 0,
+        volume_max: 100,
+      },
+    ],
+    outputProfiles: {},
+    outputTestError: '',
     intervalCallbacks: [],
     timeouts: [],
   };
@@ -161,6 +177,7 @@ async function main() {
       state.config.volume_step = Number(form.get('volume_step')) || 1;
       state.config.control_modifier = form.get('control_modifier') || 'r3';
       state.config.control_axis = form.get('control_axis') || 'right_y';
+      state.config.output = form.get('output') || state.config.output || 'wiim';
       const newPin = form.get('new_pin') || '';
       const clearPin = form.get('clear_pin') || '';
       if (clearPin) state.pin = '';
@@ -172,10 +189,67 @@ async function main() {
         return response(401, { ok: false, error: 'PIN required' });
       return response(200, { ok: true });
     }
+    if (url === '/api/outputs' && (!opts.method || opts.method === 'GET')) {
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
+      return response(200, {
+        active: state.config.output || 'wiim',
+        outputs: state.outputs,
+      });
+    }
+    if (url === '/api/outputs/test' && opts.method === 'POST') {
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
+      if (state.outputTestError)
+        return response(502, { ok: false, error: state.outputTestError });
+      return response(200, { ok: true, volume: 42, mute: 1 });
+    }
+    if (url.indexOf('/api/outputs/custom:') === 0 && opts.method === 'POST') {
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
+      const profile = JSON.parse(opts.body || '{}');
+      const id = 'custom:' + profile.id;
+      state.outputProfiles[id] = profile;
+      const existing = state.outputs.findIndex((o) => o.id === id);
+      const descriptor = {
+        id,
+        name: profile.name || profile.id,
+        builtin: false,
+        supports_mute: true,
+        supports_discovery: false,
+        volume_min: 0,
+        volume_max: 100,
+      };
+      if (existing >= 0) state.outputs[existing] = descriptor;
+      else state.outputs.push(descriptor);
+      return response(200, { ok: true, id });
+    }
+    if (url.indexOf('/api/outputs/') === 0 &&
+        (!opts.method || opts.method === 'GET')) {
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
+      const id = decodeURIComponent(url.slice('/api/outputs/'.length));
+      const profile = state.outputProfiles[id];
+      if (!profile) return response(404, { ok: false, error: 'not found' });
+      return response(200, {
+        output: state.outputs.find((o) => o.id === id),
+        raw: JSON.stringify(profile, null, 2),
+      });
+    }
+    if (url.indexOf('/api/outputs/') === 0 && opts.method === 'DELETE') {
+      if (state.pin && headers['X-PS5Vol-Pin'] !== state.pin)
+        return response(401, { ok: false, error: 'PIN required' });
+      const id = decodeURIComponent(url.slice('/api/outputs/'.length));
+      if (state.config.output === id)
+        return response(409, { ok: false, error: 'output is active' });
+      delete state.outputProfiles[id];
+      state.outputs = state.outputs.filter((o) => o.id !== id);
+      return response(200, { ok: true });
+    }
     if (url === '/api/discover') {
       if (state.discoverError)
         return response(500, { ok: false, error: state.discoverError });
-      return response(200, []);
+      return response(200, state.discoverResult);
     }
     if (url === '/api/logs') return response(200, { host: '', watcher: '', crash: '' });
     if (url === '/api/learn' || url === '/api/learn?start=1') {
@@ -433,7 +507,24 @@ async function main() {
   state.discoverError = '';
   el('discover_btn').dispatch('click');
   await flush();
-  assert(el('discover_msg').textContent.includes('No WiiM/Linkplay'));
+  assert(el('discover_msg').textContent.includes('No matching output'));
+  state.discoverResult = [{
+    ip: '192.168.1.50',
+    name: 'Living Room',
+    model: 'WiiM Amp',
+    manufacturer: 'Linkplay',
+    matches: [{ id: 'wiim', name: 'WiiM / Linkplay', builtin: true }],
+  }];
+  el('discover_btn').dispatch('click');
+  await flush();
+  assert(el('discover_msg').textContent.includes('Found 1 device'));
+  assert(el('discover_list').children.length === 1);
+  assert(el('discover_list').children[0].textContent.includes('WiiM / Linkplay'));
+  el('discover_list').children[0].dispatch('click');
+  assert.strictEqual(el('wiim_ip').value, '192.168.1.50');
+  assert.strictEqual(el('output_select').value, 'wiim');
+  assert(el('discover_msg').textContent.includes('and output WiiM / Linkplay'));
+  state.discoverResult = [];
   state.learnError = 'config.ini is too large';
   el('modifier_btn').dispatch('click');
   await flush();
@@ -464,6 +555,72 @@ async function main() {
   await flush();
   assert.strictEqual(el('form').hidden, false);
   assert(el('status').innerHTML.includes('Connected'));
+
+  // Custom output profile editor: create, test, save, select and activate.
+  await flush();
+  assert.strictEqual(el('output_select').value, 'wiim');
+  el('wiim_ip').value = '192.168.1.50';
+  el('volume_step').value = '1';
+  el('new_output_btn').dispatch('click');
+  assert.strictEqual(el('output_editor').hidden, false);
+  el('output_id').value = 'living-room-amp';
+  el('output_name').value = 'Living Room Amp';
+  el('output_disc_manufacturer').value = 'Example Audio Inc., Test Labs';
+  el('output_disc_model').value = 'Amp 100';
+  el('output_test_btn').dispatch('click');
+  await flush();
+  assert(el('output_msg').textContent.includes('Status OK: volume 42/100'));
+  el('output_save_btn').dispatch('click');
+  await flush();
+  assert(state.outputProfiles['custom:living-room-amp']);
+  assert.deepStrictEqual(
+    state.outputProfiles['custom:living-room-amp'].discovery,
+    { manufacturer: ['Example Audio Inc.', 'Test Labs'], model: ['Amp 100'] });
+  assert(state.outputs.some((o) => o.id === 'custom:living-room-amp'));
+  assert(el('output_select').value === 'wiim');
+  el('output_select').value = 'custom:living-room-amp';
+  el('output_select').dispatch('change');
+  el('form').dispatch('submit');
+  await flush();
+  assert.strictEqual(state.config.output, 'custom:living-room-amp');
+  const outputPosts = state.calls.filter(
+    (c) => c.url === '/api/config' && c.options.method === 'POST');
+  assert(outputPosts[outputPosts.length - 1].options.body.includes(
+    'output=custom%3Aliving-room-amp'));
+
+  function outputRow(id) {
+    for (const row of el('outputs_list').children) {
+      const meta = row.children[0] && row.children[0].children[1];
+      if (meta && meta.textContent.includes(id)) return row;
+    }
+    return null;
+  }
+
+  // Edit reloads the stored profile and locks the ID field.
+  const customRow = outputRow('custom:living-room-amp');
+  assert(customRow);
+  customRow.children[1].dispatch('click');
+  await flush();
+  assert.strictEqual(el('output_id').value, 'living-room-amp');
+  assert.strictEqual(el('output_id').disabled, true);
+  assert.strictEqual(el('output_name').value, 'Living Room Amp');
+  el('output_cancel_btn').dispatch('click');
+  assert.strictEqual(el('output_editor').hidden, true);
+
+  // Deleting requires switching away from the active custom output first.
+  el('output_select').value = 'wiim';
+  el('output_select').dispatch('change');
+  el('form').dispatch('submit');
+  await flush();
+  assert.strictEqual(state.config.output, 'wiim');
+  const customRowAfter = outputRow('custom:living-room-amp');
+  assert(customRowAfter);
+  customRowAfter.children[2].dispatch('click');
+  await flush();
+  assert(!state.outputProfiles['custom:living-room-amp']);
+  assert(!state.outputs.some((o) => o.id === 'custom:living-room-amp'));
+  assert.strictEqual(outputRow('custom:living-room-amp'), null);
+  assert(el('output_msg').textContent.includes('Deleted custom output.'));
 
   console.log('settings page behavior tests passed');
 }

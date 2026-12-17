@@ -5,13 +5,23 @@
 #include "config_store.hpp"
 #include "home_tile.hpp"
 #include "net_bridge.hpp"
+#include "outputs/output_registry.hpp"
+#include "outputs/profile.hpp"
 #include "runtime_status.hpp"
 
 #include <string>
+#include <vector>
 
 namespace ps5vol::host {
 
 inline constexpr int kSettingsPort = 8085;
+
+struct OutputProbeResult {
+  bool ok = false;
+  int volume = -1;
+  int mute = -1;
+  std::string error;
+};
 
 /* Host services used by the settings HTTP server. Keeping these behind an
  * interface lets host integration tests inject fakes without linking the
@@ -23,9 +33,13 @@ public:
   virtual void request_reload() = 0;
   virtual void arm_raw_capture(bool start, RawInputState *snapshot) = 0;
   virtual bool send_event(char event) = 0;
-  virtual std::string discover_wiim_json(int timeout_ms) = 0;
+  virtual std::string discover_json(int timeout_ms) = 0;
   virtual RuntimeStatus runtime_status() = 0;
   virtual HomeTileState tile_state() = 0;
+  virtual std::vector<OutputDescriptor> list_outputs() = 0;
+  virtual void reload_outputs() = 0;
+  virtual OutputProbeResult probe_output(const OutputProfile &profile,
+                                         const OutputConfig &cfg) = 0;
 };
 
 /* Starts the settings HTTP server on kSettingsPort using the supplied

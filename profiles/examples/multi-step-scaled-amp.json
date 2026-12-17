@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "id": "multi-step-scaled-amp",
+  "name": "Scaled Multi-step HTTP Amp",
+  "description": "Example nested JSON status and two-step volume commands on a 0-200 device scale.",
+  "base": {
+    "scheme": "http",
+    "port": 80
+  },
+  "volume": {
+    "min": 0,
+    "max": 200,
+    "unmute_on_volume": true
+  },
+  "status": {
+    "method": "GET",
+    "path": "/api/status",
+    "headers": {
+      "X-Requested-By": "ps5-volume-bridge"
+    },
+    "volume": {
+      "type": "json",
+      "path": "data.level"
+    },
+    "mute": {
+      "type": "json",
+      "path": "data.muted"
+    }
+  },
+  "commands": {
+    "volume_up": [
+      {
+        "method": "POST",
+        "path": "/api/unmute"
+      },
+      {
+        "method": "POST",
+        "path": "/api/level",
+        "headers": {
+          "Content-Type": "text/plain"
+        },
+        "body": "{target}"
+      }
+    ],
+    "volume_down": [
+      {
+        "method": "POST",
+        "path": "/api/unmute"
+      },
+      {
+        "method": "POST",
+        "path": "/api/level",
+        "headers": {
+          "Content-Type": "text/plain"
+        },
+        "body": "{target}"
+      }
+    ],
+    "mute_on": [
+      {
+        "method": "POST",
+        "path": "/api/mute",
+        "body": "1"
+      }
+    ],
+    "mute_off": [
+      {
+        "method": "POST",
+        "path": "/api/mute",
+        "body": "0"
+      }
+    ]
+  }
+}

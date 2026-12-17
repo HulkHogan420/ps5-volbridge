@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "wiim_client.hpp"
 
+#include "ps5_net.hpp"
+
 #include <onion/log.h>
 
 #include <time.h>
@@ -11,19 +13,9 @@
 #include <cstring>
 
 extern "C" {
-int sceNetInit(void);
-int sceNetPoolCreate(const char *, int, int);
-int sceSslInit(size_t);
-int sceHttpInit(int, int, size_t);
-int sceHttpTerm(int);
-int sceHttpCreateTemplate(int, const char *, int, int);
-int sceHttpsSetSslCallback(int, void *, void *);
-int sceHttpSetResponseHeaderMaxSize(int, size_t);
-int sceHttpSetResolveTimeOut(int, unsigned int);
 int sceHttpSetConnectTimeOut(int, unsigned int);
 int sceHttpSetSendTimeOut(int, unsigned int);
 int sceHttpSetRecvTimeOut(int, unsigned int);
-int sceHttpDeleteTemplate(int);
 int sceHttpCreateConnectionWithURL(int, const char *, int);
 int sceHttpDeleteConnection(int);
 int sceHttpCreateRequestWithURL(int, int, const char *, uint64_t);
@@ -76,10 +68,6 @@ void log_throttled(int64_t now, const char *fmt, ...) {
   LOG_WARN("ps5vol-net: %s", buf);
 }
 
-int ssl_accept_all(void) {
-  return 0;
-}
-
 int parse_int_field(const char *json, const char *name, int fallback) {
   char key[64];
   snprintf(key, sizeof(key), "\"%s\":\"", name);
@@ -99,6 +87,7 @@ void WiimClient::set_last_error(const char *fmt, ...) {
 }
 
 bool WiimClient::set_config(const WiimConfig &cfg) {
+  Ps5HttpLock http_lock;
   const bool endpoint_changed =
       !cfg_valid_ || cfg_.ip != cfg.ip || cfg_.scheme != cfg.scheme;
   cfg_ = cfg;
@@ -124,82 +113,38 @@ void WiimClient::mark_unsynced(int64_t now_ms) {
 }
 
 void WiimClient::reset_http() {
+  Ps5HttpLock http_lock;
   if (conn_ >= 0) {
     sceHttpDeleteConnection(conn_);
     conn_ = -1;
   }
-  if (tmpl_ >= 0) {
-    sceHttpDeleteTemplate(tmpl_);
-    tmpl_ = -1;
-  }
-  if (http_ctx_ >= 0) {
-    sceHttpTerm(http_ctx_);
-    http_ctx_ = -1;
-  }
+  /* The sceHttp context and template are process-wide and shared with custom
+   * outputs; only this client's connection is owned here. */
+  tmpl_ = -1;
+  http_ctx_ = -1;
 }
 
 bool WiimClient::open() {
-  int rc;
-
   if (!cfg_valid_) return false;
 
-  if (!net_inited_) {
-    if ((rc = sceNetInit()) != 0) {
-      log_throttled(monotonic_ms(), "sceNetInit rc=%d (0x%x)", rc,
-                    (unsigned)rc);
-      return false;
+  Ps5HttpLock http_lock;
+  Ps5HttpInitError init_err;
+  if (!ps5_http_ensure(http_ctx_, tmpl_, &init_err)) {
+    if (init_err.http_rc != 0) {
+      log_throttled(monotonic_ms(), "sceHttpInit rc=%d (0x%x)",
+                    init_err.http_rc, (unsigned)init_err.http_rc);
+    } else if (init_err.template_rc != 0) {
+      log_throttled(monotonic_ms(), "sceHttpCreateTemplate rc=%d (0x%x)",
+                    init_err.template_rc, (unsigned)init_err.template_rc);
+    } else {
+      const char *stage = init_err.net.stage == 0   ? "sceNetInit"
+                          : init_err.net.stage == 1 ? "sceNetPoolCreate"
+                                                    : "sceSslInit";
+      log_throttled(monotonic_ms(), "%s rc=%d (0x%x)", stage, init_err.net.rc,
+                    (unsigned)init_err.net.rc);
     }
-    net_inited_ = true;
-  }
-  if (net_mem_ < 0) {
-    const int mem = sceNetPoolCreate("ps5vol", 32 * 1024, 0);
-    if (mem < 0) {
-      log_throttled(monotonic_ms(), "sceNetPoolCreate rc=%d (0x%x)", mem,
-                    (unsigned)mem);
-      return false;
-    }
-    net_mem_ = mem;
-  }
-  if (ssl_ctx_ < 0) {
-    const int ssl = sceSslInit(256 * 1024);
-    if (ssl < 0) {
-      log_throttled(monotonic_ms(), "sceSslInit rc=%d (0x%x)", ssl,
-                    (unsigned)ssl);
-      return false;
-    }
-    ssl_ctx_ = ssl;
-  }
-
-  if ((http_ctx_ = sceHttpInit(net_mem_, ssl_ctx_, 256 * 1024)) < 0) {
-    log_throttled(monotonic_ms(), "sceHttpInit rc=%d (0x%x)", http_ctx_,
-                  (unsigned)http_ctx_);
-    http_ctx_ = -1;
-    return false;
-  }
-  const bool use_https = cfg_.scheme != "http";
-  /* Fourth argument is autoProxyConf, not Tls: keep the tested value 1 for
-   * both schemes; the URL determines HTTP vs HTTPS. */
-  if ((tmpl_ = sceHttpCreateTemplate(http_ctx_, "ps5vol/1.0", 2, 1)) < 0) {
-    log_throttled(monotonic_ms(), "sceHttpCreateTemplate rc=%d (0x%x)", tmpl_,
-                  (unsigned)tmpl_);
     tmpl_ = -1;
-    reset_http();
-    return false;
-  }
-  (void)sceHttpSetResponseHeaderMaxSize(tmpl_, 0x2000);
-  bool timeout_failed = false;
-  timeout_failed |= sceHttpSetResolveTimeOut(tmpl_, kHttpTimeoutUs) < 0;
-  timeout_failed |= sceHttpSetConnectTimeOut(tmpl_, kHttpTimeoutUs) < 0;
-  timeout_failed |= sceHttpSetSendTimeOut(tmpl_, kHttpTimeoutUs) < 0;
-  timeout_failed |= sceHttpSetRecvTimeOut(tmpl_, kHttpTimeoutUs) < 0;
-  if (timeout_failed)
-    log_throttled(monotonic_ms(), "setting template timeouts failed");
-  if (use_https &&
-      (rc = sceHttpsSetSslCallback(
-           tmpl_, reinterpret_cast<void *>(ssl_accept_all), nullptr)) < 0) {
-    log_throttled(monotonic_ms(), "sceHttpsSetSslCallback rc=%d (0x%x)", rc,
-                  (unsigned)rc);
-    reset_http();
+    http_ctx_ = -1;
     return false;
   }
   char status_url[192];
@@ -284,6 +229,7 @@ bool WiimClient::do_get(const char *command, char *body, size_t body_size,
 }
 
 bool WiimClient::sync_status() {
+  Ps5HttpLock http_lock;
   char body[1024];
   long ms = 0;
   last_attempt_ms_ = monotonic_ms();
@@ -338,6 +284,7 @@ bool WiimClient::send_command(const char *command, int64_t now_ms) {
 
 void WiimClient::process_event(char event, int64_t now_ms) {
   if (event != 'U' && event != 'D' && event != 'M') return;
+  Ps5HttpLock http_lock;
 
   /* The watcher labels positive GamePadData.AnalogRightY as 'U'. Verified on
    * the console: positive Y is stick-DOWN. So its 'D' token (negative Y,

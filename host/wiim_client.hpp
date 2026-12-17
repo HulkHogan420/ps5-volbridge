@@ -52,12 +52,9 @@ private:
   WiimConfig cfg_;
   bool cfg_valid_ = false;
 
-  int net_mem_ = -1;
-  int ssl_ctx_ = -1;
   int http_ctx_ = -1;
   int tmpl_ = -1;
   int conn_ = -1;
-  bool net_inited_ = false;
 
   int vol_ = -1;
   int mute_ = -1;

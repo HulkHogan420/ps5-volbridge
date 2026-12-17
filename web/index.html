@@ -11,7 +11,7 @@
 <body>
 <main>
   <h1>PS5 Volume Bridge</h1>
-  <p class="sub">DualSense &rarr; WiiM Amp Pro &rarr; TV over eARC/CEC</p>
+  <p class="sub">DualSense &rarr; amplifier &rarr; TV over eARC/CEC</p>
 
   <div id="status" class="card status">Loading status...</div>
 
@@ -28,15 +28,18 @@
 
   <form id="form" class="card" autocomplete="off">
     <h2>Settings</h2>
-    <label for="wiim_ip">WiiM IP address</label>
+    <label for="output_select">Output device</label>
+    <select id="output_select" name="output"></select>
+    <p class="fine">Active amplifier/output backend. Custom HTTP profiles are managed in Outputs below.</p>
+    <label for="wiim_ip">Amplifier / device IP address</label>
     <input id="wiim_ip" name="wiim_ip" type="text" inputmode="decimal" placeholder="192.168.1.50" required>
-    <label for="wiim_scheme">WiiM connection protocol</label>
+    <label for="wiim_scheme">WiiM connection protocol (built-in WiiM output)</label>
     <select id="wiim_scheme" name="wiim_scheme">
       <option value="https">HTTPS (default; tested WiiM Amp Pro)</option>
       <option value="http">HTTP (some other Linkplay devices)</option>
     </select>
-    <button type="button" id="discover_btn" class="secondary-btn">Discover WiiM on LAN</button>
-    <div id="discover_msg" class="fine">Finds WiiM/Linkplay devices on the local network.</div>
+    <button type="button" id="discover_btn" class="secondary-btn">Discover devices on LAN</button>
+    <div id="discover_msg" class="fine">Finds WiiM/Linkplay, MusicCast, Sonos and custom-profile devices on the local network.</div>
     <div id="discover_list" class="discover-list"></div>
     <label for="volume_step">Volume step per press (1&ndash;20)</label>
     <input id="volume_step" name="volume_step" type="number" min="1" max="20" step="1" value="1" required>
@@ -60,7 +63,7 @@
     <div class="row">
       <button type="button" id="test_btn" class="secondary-btn">Test connection</button>
     </div>
-    <p class="fine">Test connection saves the current settings, then checks whether the WiiM answers.</p>
+    <p class="fine">Test connection saves the current settings, then checks whether the selected output answers.</p>
     <div class="row">
       <button type="button" id="vol_down_btn" class="secondary-btn">Vol &minus;</button>
       <button type="button" id="vol_up_btn" class="secondary-btn">Vol +</button>
@@ -69,6 +72,88 @@
     <p class="fine">Quick volume test buttons send the same commands as the controller.</p>
     <div id="msg" class="msg"></div>
   </form>
+
+  <section id="outputs_card" class="card">
+    <h2>Outputs</h2>
+    <p class="fine">Built-in outputs and custom HTTP profiles stored under <code>/data/ps5vol/outputs/</code>. Select the active output above and click Save &amp; apply.</p>
+    <div id="outputs_list" class="outputs-list"></div>
+    <div class="row">
+      <button type="button" id="new_output_btn" class="secondary-btn">New custom HTTP output</button>
+    </div>
+    <div id="output_msg" class="msg"></div>
+    <div id="output_editor" hidden>
+      <h3 id="output_editor_title">Custom HTTP output</h3>
+      <label for="output_id">Profile ID</label>
+      <input id="output_id" type="text" maxlength="48" placeholder="living-room-amp">
+      <label for="output_name">Display name</label>
+      <input id="output_name" type="text" maxlength="80" placeholder="Living Room Amp">
+      <label for="output_scheme">Scheme</label>
+      <select id="output_scheme">
+        <option value="http">HTTP</option>
+        <option value="https">HTTPS</option>
+      </select>
+      <label for="output_port">Port (0 = default)</label>
+      <input id="output_port" type="number" min="0" max="65535" step="1" value="0">
+      <label for="output_base_path">Base path (optional)</label>
+      <input id="output_base_path" type="text" maxlength="128" placeholder="/amp">
+      <label for="output_volume_min">Volume min</label>
+      <input id="output_volume_min" type="number" step="1" value="0">
+      <label for="output_volume_max">Volume max</label>
+      <input id="output_volume_max" type="number" step="1" value="100">
+      <label class="check" for="output_unmute_on_volume"><input id="output_unmute_on_volume" type="checkbox" checked> Unmute when changing volume</label>
+      <h3>Status</h3>
+      <label for="output_status_path">Status path</label>
+      <input id="output_status_path" type="text" maxlength="512" placeholder="/api/status">
+      <label for="output_status_parser">Status parser</label>
+      <select id="output_status_parser">
+        <option value="json">JSON path</option>
+        <option value="regex">Regex</option>
+      </select>
+      <label for="output_volume_expr">Volume field / regex</label>
+      <input id="output_volume_expr" type="text" maxlength="256" placeholder="volume or volume=([0-9]+)">
+      <label for="output_mute_expr">Mute field / regex (optional)</label>
+      <input id="output_mute_expr" type="text" maxlength="256" placeholder="muted or mute=([01])">
+      <h3>Commands</h3>
+      <label for="output_command_method">Command method</label>
+      <select id="output_command_method">
+        <option value="POST">POST</option>
+        <option value="GET">GET</option>
+        <option value="PUT">PUT</option>
+      </select>
+      <label for="output_volume_path">Volume set path</label>
+      <input id="output_volume_path" type="text" maxlength="512" placeholder="/api/volume">
+      <label for="output_volume_body">Volume set body (optional)</label>
+      <input id="output_volume_body" type="text" maxlength="4096" placeholder="{&quot;volume&quot;:{target}}">
+      <label for="output_mute_on_path">Mute-on path (optional)</label>
+      <input id="output_mute_on_path" type="text" maxlength="512" placeholder="/api/mute">
+      <label for="output_mute_on_body">Mute-on body (optional)</label>
+      <input id="output_mute_on_body" type="text" maxlength="4096" placeholder="{&quot;muted&quot;:true}">
+      <label for="output_mute_off_path">Mute-off path (optional)</label>
+      <input id="output_mute_off_path" type="text" maxlength="512" placeholder="/api/mute">
+      <label for="output_mute_off_body">Mute-off body (optional)</label>
+      <input id="output_mute_off_body" type="text" maxlength="4096" placeholder="{&quot;muted&quot;:false}">
+      <h3>Discovery matching (optional)</h3>
+      <p class="fine">Case-insensitive substrings; separate multiple patterns with commas. Every category you fill in must match.</p>
+      <label for="output_disc_manufacturer">Manufacturer contains</label>
+      <input id="output_disc_manufacturer" type="text" maxlength="512" placeholder="Yamaha">
+      <label for="output_disc_model">Model contains</label>
+      <input id="output_disc_model" type="text" maxlength="512" placeholder="MusicCast">
+      <label for="output_disc_name">Name contains</label>
+      <input id="output_disc_name" type="text" maxlength="512" placeholder="Living Room">
+      <details id="output_advanced">
+        <summary>Advanced JSON</summary>
+        <label class="check" for="output_use_raw"><input id="output_use_raw" type="checkbox"> Use JSON editor content when testing/saving</label>
+        <textarea id="output_json" class="json-editor" rows="12" spellcheck="false"></textarea>
+      </details>
+      <div class="row">
+        <button type="button" id="output_test_btn" class="secondary-btn">Validate &amp; test</button>
+        <button type="button" id="output_save_btn" class="secondary-btn">Save profile</button>
+      </div>
+      <div class="row">
+        <button type="button" id="output_cancel_btn" class="secondary-btn">Cancel</button>
+      </div>
+    </div>
+  </section>
 
   <section class="card">
     <h2>Controls</h2>
@@ -83,7 +168,7 @@
     <h2>Diagnostics</h2>
     <p class="fine">Version <strong id="version">...</strong> &middot; logs may contain local IP addresses; share with care.</p>
     <p class="fine" id="runtime_status">Watcher: checking &middot; Tile: checking</p>
-    <p class="fine" id="activity_status">Last event: <span id="last_event_text">checking</span><span id="last_event_age"></span> &middot; Last WiiM error: <span id="last_error_text">checking</span><span id="last_error_age"></span></p>
+    <p class="fine" id="activity_status">Last event: <span id="last_event_text">checking</span><span id="last_event_age"></span> &middot; Last output error: <span id="last_error_text">checking</span><span id="last_error_age"></span></p>
     <div class="row">
       <button type="button" id="logs_btn" class="secondary-btn">Show logs</button>
       <button type="button" id="logs_refresh_btn" class="secondary-btn" hidden>Refresh logs</button>
