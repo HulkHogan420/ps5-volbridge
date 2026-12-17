@@ -5,6 +5,73 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v2.2.0 — Wide-net adapters, pairing, and profile upgrades
+
+Expands PS5 Volume Bridge from three built-in outputs to 17, adds pairing and
+per-output credentials, and upgrades custom HTTP profiles for keypress,
+decimal and ratio-based APIs. Existing configs and WiiM behavior are
+unchanged.
+
+### Highlights
+- **New built-in outputs:** `bluos` (Bluesound/NAD), `denon` (Denon/Marantz
+  AVR TCP), `heos` (HEOS CLI), `onkyo` (Onkyo/Pioneer/Integra eISCP),
+  `roku_tv` (Roku TV ECP), `bravia` (Sony Bravia REST), `philips_js`
+  (Philips JointSpace HTTP/HTTPS), `upnp` (generic UPnP/DLNA
+  RenderingControl), `vizio` (Vizio SmartCast HTTPS), `panasonic` (Panasonic
+  VIERA classic NRC/DMR SOAP), `lg_webos` (LG webOS SSAP WebSocket),
+  `samsung` (Samsung Tizen WebSocket), `cast` (Google Cast/Android TV
+  receiver volume) and `homeassistant` (Home Assistant REST media_player).
+- **TV pairing & credentials:** new **Setup** UI and APIs for per-output
+  credentials/PSKs. Automated pairing is implemented for LG webOS
+  (`client_key`), Samsung Tizen (`token`) and Vizio SmartCast
+  (`auth_token`); Bravia PSK, Philips username/password, HEOS pid and Home
+  Assistant entity/token fields are supported too. Secrets are stored only in
+  `/data/ps5vol/output-credentials.json` (mode `0600`) and never returned by
+  the API.
+- **Profile upgrades:** decimal status parsing with optional `"scale"`
+  (e.g. Home Assistant 0–1 volumes), `{volume_ratio}` / `{target_ratio}`
+  placeholders, and `"mode": "relative"` for keypress devices with repeated
+  step commands and `mute_toggle`.
+- **New profile examples:** Kodi JSON-RPC, VLC HTTP, Home Assistant
+  media_player and Roku TV ECP.
+
+### Settings page and API
+- Built-in output rows now show **Setup** for credentials and TV pairing;
+  device state displays “Volume unavailable” for relative-only/unknown-state
+  devices.
+- Added `POST/DELETE /api/outputs/{id}/auth` for credential fields and
+  `POST /api/outputs/{id}/pair` for two-step/PIN pairing flows. Output
+  descriptors now expose `credential_keys`, `supports_pairing` and `auth_set`
+  (never secret values).
+- Outputs API resolves any registered built-in ID in addition to bare custom
+  profile IDs.
+
+### Fixed
+- Embedded web assets are split into bounded raw-string chunks and joined at
+  runtime, avoiding C++ single-string-literal length failures after the page
+  grew past 64 KiB.
+- LG webOS auto-port selection now keeps `ws://:3000` fallback available when
+  no port is configured.
+
+### Developer notes
+- Added shared HTTP/TCP/WebSocket/raw-TLS/Cast protocol helpers and host mock
+  HTTP, TCP, WebSocket, Cast protobuf and credentials/pairing tests.
+- Added `output_credentials` store tests and profile scale/relative/ratio HTTP
+  tests; `test.sh` and CMake updated for all new adapters.
+
+### Notes
+- Existing `config.ini` files without `output=` continue to use `wiim`;
+  comments/unknown keys, legacy PIN migration, UDP protocol, tile ID and
+  installer behavior are preserved.
+- WiiM/Linkplay, custom HTTPS profiles, output CRUD/probe and discovery match
+  rules were verified on the console with a WiiM Amp Pro. The additional
+  adapters and pairing/WebSocket/TLS/Cast paths are covered by host
+  mock-server/protocol tests and have not yet been verified on real hardware;
+  hardware reports are welcome. PS5 `wss://` and Cast TLS use the raw
+  `SceSsl` transport.
+- Host-only update: replace `volbridge.elf` and restart the payload; the
+  watcher and tile ID are unchanged.
+
 ## v2.1.0 — Multi-output adapters and custom HTTP profiles
 
 Turns the WiiM bridge into a multi-output controller: use built-in

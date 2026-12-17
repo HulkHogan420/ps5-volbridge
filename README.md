@@ -215,7 +215,7 @@ If you already run the [ps5upload](https://github.com/phantomptr/ps5upload) engi
 ```
 
 - Requirements on the computer running the script: `python3`, the ps5upload engine reachable at `http://127.0.0.1:19113`, and `curl` plus `sha256sum`/`shasum` when downloading a release (`--file` needs neither `curl` nor the checksum tools). Calls to the local engine bypass any `HTTP_PROXY`/`HTTPS_PROXY` environment settings.
-- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v2.1.0`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall [--purge]`, `--host` or `PS5_HOST`.
+- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v2.2.0`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall [--purge]`, `--host` or `PS5_HOST`.
 - Downloading a release now fails closed if `SHA256SUMS` or a SHA-256 tool is missing or the checksum does not match; `--allow-unverified` is required for old/custom releases without checksums.
 - The script requires Payload Manager to be running on the PS5. It preserves your existing autoload entries and pauses, appends `local/volbridge` only if missing, and does not enable autoload if you had disabled it (it prints a note instead).
 - After it finishes, reboot the PS5 and wait about two minutes for the ready notification, then configure the selected output on the settings page (use **Discover devices on LAN**).
@@ -247,11 +247,13 @@ To ask the ps5upload engine to remove those console folders as part of uninstall
 `v2.0.0` completed the modular refactor described in
 [`ROADMAP_2.0.md`](ROADMAP_2.0.md): shared pure helpers in `common/`, host
 services in `host/`, watcher code in `watcher/`, and build-embedded web assets
-in `web/`. `v2.1.0` adds the output abstraction (`host/outputs/`), built-in
+in `web/`. `v2.1.0` added the output abstraction (`host/outputs/`), built-in
 WiiM/Linkplay, MusicCast and Sonos adapters, declarative custom HTTP profiles,
-the outputs API/UI and rule-based discovery while remaining compatible with
-`v1.x` config files, API routes, UDP protocol, tile title ID, installer, and
-release assets.
+the outputs API/UI and rule-based discovery. `v2.2.0` adds 17 built-in
+adapters, credential/pairing UI and API, shared TCP/WebSocket/TLS/Cast
+transports and wider profile support while remaining compatible with `v1.x`
+config files, API routes, UDP protocol, tile title ID, installer, and release
+assets.
 
 ### Manual install
 
@@ -359,7 +361,7 @@ Only `out/volbridge.elf` needs to be copied to the PS5.
 
 **Host tests:** `./test.sh` generates the embedded web header and runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `pin_hash_util_test`, `config_util_test`, `discover_util_test`, `home_tile_plan_test`, `json_util_test`, `pending_send_test`, `output_registry_test`, `profile_parser_test`, `output_credentials_test`), socket-level discovery HTTP tests, custom-profile and profile-upgrade HTTP tests, built-in MusicCast/Sonos HTTP tests, mock HTTP/TCP/WebSocket/Cast tests for BluOS, Denon, HEOS, Onkyo, Roku TV, Bravia, Philips, UPnP, Vizio, Panasonic, LG webOS, Samsung Tizen and Home Assistant, the host compiled `settings_server` HTTP integration test (including startup PIN migration, output API CRUD and credentials/pairing), compile-checks watcher controls and discovery helpers, checks the real `web/` JavaScript/CSS assets with Node, and runs the mock-engine installer tests (`tests/integration/install_test.py`, including release checksum and purge paths). Requirements: `g++`, `python3`, and `node`.
 
-**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `host/version.hpp` matches the tag (for example tag `v2.1.0` must have `kVersion = "2.1.0"`) and that `CHANGELOG.md` has an entry for the tag. It runs `clang-format --dry-run --Werror` on all first-party C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). The release title and body come from the matching `CHANGELOG.md` section (see [`RELEASE_NOTES_TEMPLATE.md`](RELEASE_NOTES_TEMPLATE.md)). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
+**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `host/version.hpp` matches the tag (for example tag `v2.2.0` must have `kVersion = "2.2.0"`) and that `CHANGELOG.md` has an entry for the tag. It runs `clang-format --dry-run --Werror` on all first-party C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). The release title and body come from the matching `CHANGELOG.md` section (see [`RELEASE_NOTES_TEMPLATE.md`](RELEASE_NOTES_TEMPLATE.md)). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
 
 ### Manual build
 
