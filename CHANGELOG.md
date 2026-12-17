@@ -5,6 +5,46 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## v1.6.11 — Final 1.x hardening and 2.0 baseline
+
+Closes the remaining 1.x race/cleanup edges, adds a PIN verification cache,
+and records the 2.0 refactor plan.
+
+### Fixed
+- Discovery rejects a stalled close-delimited response instead of returning a
+  truncated body after timeout, and deduplicates responder IPs even when a
+  non-WiiM device advertises several UPnP locations.
+- Legacy plaintext `settings_pin` entries are removed even when a valid
+  `settings_pin_hash` is already present; startup migration is now covered by
+  an integration test.
+- `/api/learn?start=1` snapshots the raw-capture baseline atomically with the
+  arm/reset operation, preventing a fast press/release from racing the page's
+  baseline.
+- Host loopback events and raw-control traffic now use separate persistent UDP
+  sockets with a short `EAGAIN` retry, avoiding cross-port ICMP/error poisoning
+  and reducing transient quick-volume failures.
+- Wake-pipe error handling now disables the writer and closes both ends instead
+  of leaking a descriptor / writing to an unpolled pipe.
+- Home-tile status performs filesystem checks outside the tile mutex.
+
+### Performance
+- Added a short-lived successful PIN verification cache keyed by the stored
+  hash, avoiding repeated PBKDF2 work during `/api/learn` polling while still
+  applying the failed-attempt throttle.
+
+### Developer notes
+- Added a socket-level discovery HTTP timeout/framing test and startup PIN
+  migration tests (including the mixed plaintext+hash case).
+- Added [`ROADMAP_2.0.md`](ROADMAP_2.0.md) describing the 2.0 module layout,
+  refactor order, and compatibility constraints; v1.6.11 is the final 1.x
+  baseline.
+
+### Notes
+- Reinstall for the host/worker fixes. Reboot (or reload SceShellUI) when
+  convenient to load the embedded watcher pending-retry changes.
+- The settings PIN is still sent over plain HTTP on the LAN; keep the
+  settings page on a trusted network.
+
 ## v1.6.10 — Chunked parsing, PIN hashing, and capture cleanup
 
 Makes UPnP discovery framing robust, stores settings PINs as salted hashes,

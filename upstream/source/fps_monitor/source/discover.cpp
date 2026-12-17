@@ -156,8 +156,17 @@ bool http_get_body(const std::string &ip, int port, const std::string &path,
     if (n == 0) break;
     if (errno == EINTR) continue;
     if (errno == EAGAIN || errno == EWOULDBLOCK) {
-      if (!(wait_fd(fd, POLLIN, deadline) & POLLIN)) break;
-      continue;
+      const int revents = wait_fd(fd, POLLIN, deadline);
+      /* A poll timeout is not EOF: close-delimited responses must fail
+       * instead of returning a truncated body as complete. */
+      if (revents == 0) {
+        ok = false;
+        break;
+      }
+      if (revents & POLLIN) continue;
+      if (revents & POLLHUP) continue; /* next recv returns 0 (EOF) */
+      ok = false;
+      break;
     }
     ok = false;
   }
@@ -260,14 +269,18 @@ std::string discover_wiim_json_uncached(int timeout_ms) {
 
   std::string json = "[";
   bool first = true;
-  std::vector<std::string> seen_ips;
+  std::vector<std::string> tried_ips;
   const size_t max_locations = std::min<size_t>(locations.size(), 8);
   for (size_t i = 0; i < max_locations; ++i) {
     std::string ip, path;
     int port = 80;
     if (!parse_http_url(locations[i], ip, port, path)) continue;
-    if (std::find(seen_ips.begin(), seen_ips.end(), ip) != seen_ips.end())
+    /* Deduplicate every responder IP, including non-WiiM UPnP stacks that
+     * advertise several locations on one address, so they cannot consume all
+     * fetch slots before a WiiM responder is checked. */
+    if (std::find(tried_ips.begin(), tried_ips.end(), ip) != tried_ips.end())
       continue;
+    tried_ips.push_back(ip);
     const int64_t now = now_ms();
     if (now >= fetch_deadline) break;
     const int64_t body_deadline = std::min(now + 1200, fetch_deadline);
@@ -286,7 +299,6 @@ std::string discover_wiim_json_uncached(int timeout_ms) {
         lower_model.find("wiim") == std::string::npos &&
         lower_name.find("wiim") == std::string::npos)
       continue;
-    seen_ips.push_back(ip);
     if (!first) json += ",";
     first = false;
     json += "{\"ip\":" + quote_json(ip) + ",\"name\":" + quote_json(name) +

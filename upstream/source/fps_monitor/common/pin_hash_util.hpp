@@ -293,4 +293,20 @@ inline bool verify_pin_hash(const std::string &encoded,
   return constant_time_equal(a, b);
 }
 
+/* Fast fingerprint for a short-lived post-verification cache. This is not a
+ * password hash; it only avoids repeating PBKDF2 for the exact PIN already
+ * verified against the current stored hash. */
+inline std::string pin_verify_fingerprint(const std::string &encoded_hash,
+                                          const std::string &pin) {
+  static const char kTag[] = "ps5vol-pin-verify-v1";
+  uint8_t digest[32];
+  pin_hash_detail::Sha256 h;
+  h.update(reinterpret_cast<const uint8_t *>(kTag), sizeof(kTag) - 1);
+  h.update(reinterpret_cast<const uint8_t *>(encoded_hash.data()),
+           encoded_hash.size());
+  h.update(reinterpret_cast<const uint8_t *>(pin.data()), pin.size());
+  h.finish(digest);
+  return pin_hash_detail::bytes_to_hex(digest, sizeof(digest));
+}
+
 } // namespace ps5vol::web

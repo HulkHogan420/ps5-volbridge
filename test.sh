@@ -52,6 +52,12 @@ cd "${ROOT}"
   tests/discover_util_test.cpp -o "${TMP_DIR}/discover_util_test"
 "${TMP_DIR}/discover_util_test"
 
+"${CXX}" -std=c++20 -Wall -Wextra -Werror -pthread \
+  -I upstream/source/fps_monitor/common \
+  -I upstream/source/fps_monitor/source \
+  tests/discover_http_test.cpp -o "${TMP_DIR}/discover_http_test"
+"${TMP_DIR}/discover_http_test"
+
 "${CXX}" -std=c++20 -Wall -Wextra -Werror \
   -I upstream/source/fps_monitor/source \
   tests/home_tile_plan_test.cpp -o "${TMP_DIR}/home_tile_plan_test"

@@ -10,9 +10,11 @@
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -167,6 +169,89 @@ bool has_tmp_file(const std::string &dir) {
   return found;
 }
 
+/* Runs settings_server_start() in a throwaway child so the one-time startup
+ * legacy-PIN migration is exercised without starting a second server in the
+ * main test process. */
+std::string run_startup_migration(const std::string &cfg) {
+  const int port = find_free_port();
+  const std::string port_text = std::to_string(port);
+  setenv("PS5VOL_CONFIG_PATH", cfg.c_str(), 1);
+  setenv("PS5VOL_SETTINGS_PORT", port_text.c_str(), 1);
+  const pid_t pid = fork();
+  assert(pid >= 0);
+  if (pid == 0) {
+    if (settings_server_start() != 0) _exit(2);
+    for (;;)
+      pause();
+  }
+  std::string text;
+  for (int i = 0; i < 100; ++i) {
+    usleep(20 * 1000);
+    text = read_file(cfg);
+    if (text.find("settings_pin_hash=pbkdf2-sha256$") != std::string::npos &&
+        text.find("settings_pin=") == std::string::npos)
+      break;
+  }
+  kill(pid, SIGKILL);
+  int status = 0;
+  assert(waitpid(pid, &status, 0) == pid);
+  return text;
+}
+
+void test_startup_pin_migration() {
+  char dir_tmpl[] = "/tmp/ps5vol-pin-migrate-XXXXXX";
+  char *dir = mkdtemp(dir_tmpl);
+  assert(dir);
+  const std::string dir_path = dir;
+  const std::string cfg = dir_path + "/config.ini";
+
+  write_file(cfg, "# legacy comment\n"
+                  "wiim_ip=192.168.1.60\n"
+                  "volume_step=3\n"
+                  "wiim_scheme=http\n"
+                  "control_modifier=r3\n"
+                  "control_axis=right_y\n"
+                  "settings_pin=legacy1\n");
+  std::string text = run_startup_migration(cfg);
+  assert(text.find("# legacy comment\n") == 0);
+  assert(text.find("settings_pin=legacy1") == std::string::npos);
+  assert(text.find("settings_pin_hash=pbkdf2-sha256$") != std::string::npos);
+  {
+    const ps5vol::web::ConfigValues migrated =
+        ps5vol::web::parse_config_text(text);
+    assert(migrated.settings_pin.empty());
+    assert(ps5vol::web::verify_config_pin(migrated, "legacy1"));
+    assert(migrated.volume_step == 3 && migrated.wiim_scheme == "http");
+  }
+
+  // If a valid hash and a stale plaintext line coexist, keep the hash and
+  // remove the plaintext entry.
+  uint8_t salt[16] = {};
+  for (size_t i = 0; i < sizeof(salt); ++i)
+    salt[i] = static_cast<uint8_t>(i + 1);
+  const std::string hash = ps5vol::web::encode_pin_hash("hashedpin", salt, 64);
+  write_file(cfg, "# mixed comment\n"
+                  "wiim_ip=192.168.1.60\n"
+                  "volume_step=1\n"
+                  "settings_pin=staleplain\n"
+                  "settings_pin_hash=" +
+                      hash + "\n");
+  text = run_startup_migration(cfg);
+  assert(text.find("# mixed comment\n") == 0);
+  assert(text.find("settings_pin=staleplain") == std::string::npos);
+  assert(text.find("settings_pin_hash=" + hash + "\n") != std::string::npos);
+  {
+    const ps5vol::web::ConfigValues migrated =
+        ps5vol::web::parse_config_text(text);
+    assert(migrated.settings_pin.empty());
+    assert(migrated.settings_pin_hash == hash);
+    assert(ps5vol::web::verify_config_pin(migrated, "hashedpin"));
+  }
+
+  unlink(cfg.c_str());
+  rmdir(dir_path.c_str());
+}
+
 } // namespace
 
 HomeTileState home_tile_state() {
@@ -211,16 +296,21 @@ void net_bridge_request_reload(void) {
   }
 }
 
-void net_bridge_get_raw_input(RawInputState *out) {
+void fill_raw_state(RawInputState *out) {
   out->current_mask = 0;
   out->chord_mask = 1U << 10;
   out->completed_seq = 7;
   out->completed_age_ms = 50;
 }
 
-void net_bridge_arm_raw_capture(bool start) {
+void net_bridge_get_raw_input(RawInputState *out) {
+  fill_raw_state(out);
+}
+
+void net_bridge_arm_raw_capture(bool start, RawInputState *snapshot) {
   ++g_raw_capture_calls;
   if (start) g_raw_capture_started = true;
+  if (snapshot) fill_raw_state(snapshot);
 }
 
 bool net_bridge_send_event(char event) {
@@ -252,6 +342,7 @@ bool watcher_online_runtime() {
 } // namespace ps5vol
 
 int main() {
+  test_startup_pin_migration();
   char dir_tmpl[] = "/tmp/ps5vol-settings-XXXXXX";
   char *dir = mkdtemp(dir_tmpl);
   assert(dir);

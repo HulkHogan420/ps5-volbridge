@@ -1019,10 +1019,55 @@ using ps5vol::web::valid_pin;
 using ps5vol::web::valid_unicast_ipv4;
 using ps5vol::web::verify_config_pin;
 
+/* Short-lived cache of a successfully verified PIN so the 100 ms /api/learn
+ * polling loop does not repeat PBKDF2 on every request. Only a fast
+ * fingerprint of the supplied PIN is kept, keyed by the stored hash. */
+struct PinVerifyCache {
+  bool valid = false;
+  std::string hash;
+  std::string fingerprint;
+  int64_t expires_ms = 0;
+};
+PinVerifyCache g_pin_verify_cache;
+pthread_mutex_t g_pin_verify_cache_mu = PTHREAD_MUTEX_INITIALIZER;
+constexpr int64_t kPinVerifyCacheMs = 30 * 1000;
+
+void clear_pin_verify_cache() {
+  pthread_mutex_lock(&g_pin_verify_cache_mu);
+  g_pin_verify_cache = PinVerifyCache{};
+  pthread_mutex_unlock(&g_pin_verify_cache_mu);
+}
+
+bool verify_api_pin(const ConfigValues &cfg, const std::string &supplied) {
+  if (cfg.settings_pin_hash.empty())
+    return verify_config_pin(cfg, supplied); /* legacy or no PIN path */
+  const int64_t now = monotonic_ms();
+  const std::string fingerprint =
+      ps5vol::web::pin_verify_fingerprint(cfg.settings_pin_hash, supplied);
+  pthread_mutex_lock(&g_pin_verify_cache_mu);
+  const bool hit =
+      g_pin_verify_cache.valid && now < g_pin_verify_cache.expires_ms &&
+      ps5vol::web::constant_time_equal(g_pin_verify_cache.hash,
+                                       cfg.settings_pin_hash) &&
+      ps5vol::web::constant_time_equal(g_pin_verify_cache.fingerprint,
+                                       fingerprint);
+  pthread_mutex_unlock(&g_pin_verify_cache_mu);
+  if (hit) return true;
+  if (!verify_config_pin(cfg, supplied)) return false;
+  pthread_mutex_lock(&g_pin_verify_cache_mu);
+  g_pin_verify_cache.valid = true;
+  g_pin_verify_cache.hash = cfg.settings_pin_hash;
+  g_pin_verify_cache.fingerprint = fingerprint;
+  g_pin_verify_cache.expires_ms = monotonic_ms() + kPinVerifyCacheMs;
+  pthread_mutex_unlock(&g_pin_verify_cache_mu);
+  return true;
+}
+
 void invalidate_config_cache() {
   pthread_mutex_lock(&g_config_cache_mu);
   g_config_cache.valid = false;
   pthread_mutex_unlock(&g_config_cache_mu);
+  clear_pin_verify_cache();
 }
 
 /* Loads config.ini once. Missing yields defaults; Error/TooLarge are reported
@@ -1185,21 +1230,22 @@ void migrate_legacy_pin() {
   std::string text;
   if (read_config_file(path, text) != ConfigReadStatus::Ok) return;
   const ConfigValues parsed = parse_config_text(text);
-  if (!parsed.settings_pin_hash.empty() || parsed.settings_pin.empty()) return;
-  std::string hash;
-  if (!make_pin_hash(parsed.settings_pin, hash)) {
+  if (parsed.settings_pin.empty()) return;
+  ConfigValues updated = parsed;
+  const bool had_hash = !updated.settings_pin_hash.empty();
+  if (!had_hash &&
+      !make_pin_hash(parsed.settings_pin, updated.settings_pin_hash)) {
     LOG_WARN("ps5vol-web: could not hash legacy PIN; keeping it until the "
              "next config save");
     return;
   }
-  ConfigValues updated = parsed;
-  updated.settings_pin_hash = hash;
   updated.settings_pin.clear();
   if (!write_config_values(updated)) {
-    LOG_WARN("ps5vol-web: could not migrate legacy PIN to a salted hash");
+    LOG_WARN("ps5vol-web: could not remove legacy plaintext PIN");
     return;
   }
-  LOG_INFO("ps5vol-web: migrated settings PIN to a salted hash");
+  LOG_INFO(had_hash ? "ps5vol-web: removed legacy plaintext PIN entry"
+                    : "ps5vol-web: migrated settings PIN to a salted hash");
 }
 
 void respond_config(int fd, const ConfigValues &cfg) {
@@ -1251,9 +1297,8 @@ void respond_config(int fd, const ConfigValues &cfg) {
 }
 
 void respond_learn(int fd, bool start) {
-  net_bridge_arm_raw_capture(start);
   RawInputState s{};
-  net_bridge_get_raw_input(&s);
+  net_bridge_arm_raw_capture(start, &s);
   char json[256];
   snprintf(json, sizeof(json),
            "{\"current_mask\":%u,\"chord_mask\":%u,"
@@ -1728,7 +1773,7 @@ void handle_connection(int fd) {
       std::string supplied_pin;
       const bool supplied =
           header_value(buf, header_end, "X-PS5Vol-Pin", supplied_pin);
-      if (!supplied || !verify_config_pin(api_cfg, supplied_pin)) {
+      if (!supplied || !verify_api_pin(api_cfg, supplied_pin)) {
         if (supplied && !supplied_pin.empty()) pin_record_failure(peer_ip, now);
         respond_error(fd, 401, "PIN required");
         return;

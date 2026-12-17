@@ -504,13 +504,24 @@ void home_tile_start(time_t boot_settle_sec) {
 HomeTileState home_tile_state() {
   const time_t now = uptime();
   pthread_mutex_lock(&g_mu);
-  if (!g_marker_initialized || now - g_marker_checked_at >= kMarkerRecheckSec) {
-    g_installed = tile_installed_now();
-    g_marker_initialized = true;
-    g_marker_checked_at = now;
+  const bool due =
+      !g_marker_initialized || now - g_marker_checked_at >= kMarkerRecheckSec;
+  pthread_mutex_unlock(&g_mu);
+  if (due) {
+    const bool installed = tile_installed_now();
+    const time_t checked_at = uptime();
+    pthread_mutex_lock(&g_mu);
+    if (!g_marker_initialized ||
+        checked_at - g_marker_checked_at >= kMarkerRecheckSec) {
+      g_installed = installed;
+      g_marker_initialized = true;
+      g_marker_checked_at = checked_at;
+    }
+    pthread_mutex_unlock(&g_mu);
   }
   /* While busy, the tile is being added/restored (at payload start there is
    * no marker yet). */
+  pthread_mutex_lock(&g_mu);
   HomeTileState s{g_busy ? true : g_installed, g_busy, g_error};
   pthread_mutex_unlock(&g_mu);
   return s;

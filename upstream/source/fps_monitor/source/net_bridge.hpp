@@ -42,8 +42,10 @@ void net_bridge_get_raw_input(RawInputState *out);
 
 /* Arms the watcher's press-to-bind raw streaming for a short capture window.
  * Called by /api/learn so ordinary gameplay buttons do not wake the worker.
- * start resets host raw state and forces a fresh watcher snapshot. */
-void net_bridge_arm_raw_capture(bool start);
+ * start resets host raw state and forces a fresh watcher snapshot. When
+ * snapshot is non-null it receives the raw state atomically with the arm
+ * operation, so a capture baseline cannot race a fast press/release. */
+void net_bridge_arm_raw_capture(bool start, RawInputState *snapshot);
 
 /* Inject a watcher-style event ('U' down, 'D' up, 'M' mute) over loopback
  * for the settings page's quick volume test buttons. Returns false when the

@@ -185,6 +185,7 @@ int64_t g_snapshot_error_ms = 0;
 std::atomic_bool g_reload_requested{false};
 int g_wake_read_fd = -1;
 std::atomic<int> g_wake_write_fd{-1};
+pthread_mutex_t g_wake_mu = PTHREAD_MUTEX_INITIALIZER;
 
 /* Raw primary-controller button capture from the watcher (UDP 39033). */
 pthread_mutex_t g_raw_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -203,39 +204,71 @@ bool g_raw_control_gave_up_logged = false;
 int g_raw_start_attempts = 0;
 int64_t g_raw_control_until_ms = 0;
 
-/* One persistent unconnected UDP sender for loopback API events/arm packets. */
-pthread_mutex_t g_send_mu = PTHREAD_MUTEX_INITIALIZER;
-int g_send_fd = -1;
+/* Persistent per-port UDP senders. Keeping event and raw-control sockets
+ * separate stops ICMP/connection errors from a closed control listener from
+ * poisoning the next quick-volume event send. */
+struct LoopbackSender {
+  pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+  int fd = -1;
+};
+LoopbackSender g_event_sender;
+LoopbackSender g_control_sender;
 
-bool send_loopback_packet(uint16_t port, const void *data, size_t len) {
-  pthread_mutex_lock(&g_send_mu);
-  if (g_send_fd < 0) {
+bool send_loopback_slot(LoopbackSender &slot, uint16_t port, const void *data,
+                        size_t len) {
+  pthread_mutex_lock(&slot.mu);
+  if (slot.fd < 0) {
     const int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd >= 0) {
       const int flags = fcntl(fd, F_GETFL, 0);
       if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-      g_send_fd = fd;
+      slot.fd = fd;
     }
   }
   bool ok = false;
-  if (g_send_fd >= 0) {
+  if (slot.fd >= 0) {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(port);
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    ssize_t n;
-    do {
-      n = sendto(g_send_fd, data, len, 0, reinterpret_cast<sockaddr *>(&addr),
-                 sizeof(addr));
-    } while (n < 0 && errno == EINTR);
-    ok = n == static_cast<ssize_t>(len);
-    if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
-      close(g_send_fd);
-      g_send_fd = -1;
+    for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+      ssize_t n;
+      do {
+        n = sendto(slot.fd, data, len, 0, reinterpret_cast<sockaddr *>(&addr),
+                   sizeof(addr));
+      } while (n < 0 && errno == EINTR);
+      if (n == static_cast<ssize_t>(len)) {
+        ok = true;
+        break;
+      }
+      if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        if (attempt == 0) {
+          pollfd pfd{};
+          pfd.fd = slot.fd;
+          pfd.events = POLLOUT;
+          int pr;
+          do {
+            pr = poll(&pfd, 1, 10);
+          } while (pr < 0 && errno == EINTR);
+          if (pr > 0 && (pfd.revents & POLLOUT)) continue;
+        }
+        break; /* transient congestion: keep the socket */
+      }
+      close(slot.fd);
+      slot.fd = -1;
+      break;
     }
   }
-  pthread_mutex_unlock(&g_send_mu);
+  pthread_mutex_unlock(&slot.mu);
   return ok;
+}
+
+bool send_loopback_packet(uint16_t port, const void *data, size_t len) {
+  if (port == kEventPort)
+    return send_loopback_slot(g_event_sender, port, data, len);
+  if (port == kRawControlPort)
+    return send_loopback_slot(g_control_sender, port, data, len);
+  return false;
 }
 
 void update_raw_buttons(uint32_t mask, uint32_t session, bool tagged,
@@ -773,7 +806,14 @@ void *net_worker(void *) {
         log_throttled(monotonic_ms(),
                       "wake pipe error revents=0x%x; using poll fallback",
                       (unsigned)rev);
+        pthread_mutex_lock(&g_wake_mu);
+        const int write_fd =
+            g_wake_write_fd.exchange(-1, std::memory_order_acq_rel);
+        g_wake_read_fd = -1;
+        if (wake_fd >= 0) close(wake_fd);
+        if (write_fd >= 0) close(write_fd);
         wake_fd = -1;
+        pthread_mutex_unlock(&g_wake_mu);
       } else if (rev & POLLIN) {
         drain_wake_pipe(wake_fd);
         handle_reload_request();
@@ -879,10 +919,12 @@ int net_bridge_start(void) {
   const int rc = pthread_create(&thread, nullptr, net_worker, nullptr);
   if (rc != 0) {
     LOG_ERROR("ps5vol-net: pthread_create failed rc=%d", rc);
-    if (wake_pipe[0] >= 0) close(wake_pipe[0]);
-    if (wake_pipe[1] >= 0) close(wake_pipe[1]);
+    pthread_mutex_lock(&g_wake_mu);
     g_wake_read_fd = -1;
     g_wake_write_fd.store(-1, std::memory_order_release);
+    if (wake_pipe[0] >= 0) close(wake_pipe[0]);
+    if (wake_pipe[1] >= 0) close(wake_pipe[1]);
+    pthread_mutex_unlock(&g_wake_mu);
     return rc;
   }
   pthread_detach(thread);
@@ -911,15 +953,17 @@ void net_bridge_get_state(NetBridgeState *out) {
 
 void net_bridge_request_reload(void) {
   g_reload_requested.store(true, std::memory_order_release);
+  pthread_mutex_lock(&g_wake_mu);
   const int fd = g_wake_write_fd.load(std::memory_order_acquire);
   if (fd >= 0) {
     const char byte = 1;
     const ssize_t ignored = write(fd, &byte, 1);
     (void)ignored; /* EAGAIN just means a wake is already pending */
   }
+  pthread_mutex_unlock(&g_wake_mu);
 }
 
-void net_bridge_arm_raw_capture(bool start) {
+void net_bridge_arm_raw_capture(bool start, RawInputState *snapshot) {
   const int64_t now = monotonic_ms();
   pthread_mutex_lock(&g_raw_mu);
   const bool reset = start || g_raw_last_learn_ms == 0 ||
@@ -969,6 +1013,15 @@ void net_bridge_arm_raw_capture(bool start) {
     g_raw_last_arm_ms = now;
   }
   g_raw_last_learn_ms = now;
+  if (snapshot) {
+    snapshot->current_mask = g_raw_current;
+    snapshot->chord_mask = g_raw_last_chord;
+    snapshot->completed_seq = g_raw_completed_seq;
+    snapshot->completed_age_ms =
+        (g_raw_completed_seq > 0 && g_raw_completed_ms > 0)
+            ? (long long)(monotonic_ms() - g_raw_completed_ms)
+            : -1;
+  }
   pthread_mutex_unlock(&g_raw_mu);
 }
 

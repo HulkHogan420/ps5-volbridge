@@ -120,7 +120,7 @@ If you already run the [ps5upload](https://github.com/phantomptr/ps5upload) engi
 ```
 
 - Requirements on the computer running the script: `python3`, the ps5upload engine reachable at `http://127.0.0.1:19113`, and `curl` plus `sha256sum`/`shasum` when downloading a release (`--file` needs neither `curl` nor the checksum tools). Calls to the local engine bypass any `HTTP_PROXY`/`HTTPS_PROXY` environment settings.
-- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v1.6.10`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall [--purge]`, `--host` or `PS5_HOST`.
+- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v1.6.11`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall [--purge]`, `--host` or `PS5_HOST`.
 - Downloading a release now fails closed if `SHA256SUMS` or a SHA-256 tool is missing or the checksum does not match; `--allow-unverified` is required for old/custom releases without checksums.
 - The script requires Payload Manager to be running on the PS5. It preserves your existing autoload entries and pauses, appends `local/volbridge` only if missing, and does not enable autoload if you had disabled it (it prints a note instead).
 - After it finishes, reboot the PS5 and wait about two minutes for the ready notification, then configure the WiiM on the settings page (use **Discover WiiM on LAN**).
@@ -146,6 +146,11 @@ To ask the ps5upload engine to remove those console folders as part of uninstall
 ```
 
 `--purge` calls the engine's console delete route for `/data/ps5vol`, `/user/app/VOLB00001` and `/user/appmeta/VOLB00001`. If a path cannot be removed while the payload or tile mount is still active, the script reports the failure and exits non-zero; reboot and rerun the same command to finish.
+
+### 2.0 refactor plan
+
+`v1.6.11` is the final 1.x baseline. The planned 2.0 modularization and
+compatibility constraints are documented in [`ROADMAP_2.0.md`](ROADMAP_2.0.md).
 
 ### Manual install
 
@@ -246,9 +251,9 @@ out/vol_shellui.elf    watcher, also embedded inside volbridge.elf
 
 Only `out/volbridge.elf` needs to be copied to the PS5.
 
-**Host tests:** `./test.sh` runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `pin_hash_util_test`, `config_util_test`, `discover_util_test`, `home_tile_plan_test`, `json_util_test`), the host compiled `settings_server` HTTP integration test, compile-checks the discovery helper, checks the embedded settings-page JavaScript syntax and behavior with Node, and runs the mock-engine installer tests (`tests/install_test.py`, including release checksum and purge paths). Requirements: `g++`, `python3`, and `node`.
+**Host tests:** `./test.sh` runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `pin_hash_util_test`, `config_util_test`, `discover_util_test`, `discover_http_test`, `home_tile_plan_test`, `json_util_test`), the host compiled `settings_server` HTTP integration test (including startup PIN migration), compile-checks the discovery helper, checks the embedded settings-page JavaScript syntax and behavior with Node, and runs the mock-engine installer tests (`tests/install_test.py`, including release checksum and purge paths). Requirements: `g++`, `python3`, and `node`.
 
-**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `version.hpp` matches the tag (for example tag `v1.6.10` must have `kVersion = "1.6.10"`) and that `CHANGELOG.md` has an entry for the tag. It runs `clang-format --dry-run --Werror` on the project C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). The release title and body come from the matching `CHANGELOG.md` section (see [`RELEASE_NOTES_TEMPLATE.md`](RELEASE_NOTES_TEMPLATE.md)). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
+**CI:** [`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes, pull requests, tags and manual dispatch. On tags it first checks that `version.hpp` matches the tag (for example tag `v1.6.11` must have `kVersion = "1.6.11"`) and that `CHANGELOG.md` has an entry for the tag. It runs `clang-format --dry-run --Werror` on the project C++ files, `shellcheck` on the shell scripts, runs `./test.sh` (host tests, JS/e2e checks and installer tests), builds the payload in Docker using the same `Dockerfile`/`build.sh`, writes `out/SHA256SUMS`, and uploads `volbridge.elf`, `vol_shellui.elf` and `SHA256SUMS` as workflow artifacts. On `v*` tags, a `release` job after the build publishes/updates a GitHub Release for the tag with `volbridge.elf` and a host-only `SHA256SUMS` (so `install.sh` can verify downloads). The release title and body come from the matching `CHANGELOG.md` section (see [`RELEASE_NOTES_TEMPLATE.md`](RELEASE_NOTES_TEMPLATE.md)). GitHub Actions are pinned by commit SHA with Dependabot updates configured.
 
 ### Manual build
 
@@ -286,7 +291,7 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 - `test.sh` — local host test runner (C++ tests, page JS syntax check, mock installer test).
 - `tests/pad_test.cpp` — host unit tests for the controller gesture logic.
 - `tests/button_table_test.cpp` — host unit tests for the shared button table and modifier parser.
-- `tests/settings_util_test.cpp` / `tests/pin_hash_util_test.cpp` / `tests/config_util_test.cpp` / `tests/discover_util_test.cpp` — host unit tests for validation/security helpers, PIN hashing/migration, config preservation and discovery parsing.
+- `tests/settings_util_test.cpp` / `tests/pin_hash_util_test.cpp` / `tests/config_util_test.cpp` / `tests/discover_util_test.cpp` / `tests/discover_http_test.cpp` — host unit/socket tests for validation/security helpers, PIN hashing/migration, config preservation, discovery parsing and HTTP framing/timeouts.
 - `tests/settings_server_test.cpp` + `tests/host_stubs/` — host compiled HTTP integration tests (routing, Host/PIN/CSRF middleware, slowloris deadline, PIN throttle, concurrent saves, volume/PIN/config APIs).
 - `tests/home_tile_plan_test.cpp` / `tests/json_util_test.cpp` — host unit tests for tile planning and JSON escaping.
 - `tests/check_page_js.js` / `tests/page_behavior_test.js` — Node syntax check and browserless DOM behavior test for the embedded settings page JavaScript.
@@ -296,6 +301,7 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 - `RELEASE_NOTES_TEMPLATE.md` — guide and template for future changelog/release-note entries.
 - `tools/extract_release_notes.py` — extracts a release title/body from `CHANGELOG.md` for CI.
 - `COMPATIBILITY.md` — tested/untested hardware and feature matrix.
+- `ROADMAP_2.0.md` — final 1.x baseline notes and the planned 2.0 refactor/module layout.
 - `upstream/source/` — the OnionHEN/fps-monitor-panel support libraries kept from upstream (injection, detours, Mono helpers, etc.). Many upstream FPS/overlay files remain in the tree but are not built into `volbridge.elf`.
 
 ## Troubleshooting

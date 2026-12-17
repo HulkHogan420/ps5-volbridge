@@ -87,6 +87,14 @@ int main() {
   assert(bad_hash.settings_pin_hash.empty());
   assert(verify_config_pin(bad_hash, "oldpin"));
 
+  // Verification-cache fingerprints depend on both the stored hash and PIN.
+  const std::string fp = pin_verify_fingerprint(encoded, "secret1");
+  assert(fp.size() == 64);
+  assert(fp == pin_verify_fingerprint(encoded, "secret1"));
+  assert(fp != pin_verify_fingerprint(encoded, "secret2"));
+  assert(fp != pin_verify_fingerprint(encode_pin_hash("secret1", salt, 64),
+                                      "secret1"));
+
   printf("pin hash util tests passed\n");
   return 0;
 }

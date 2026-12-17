@@ -82,6 +82,7 @@ jobs:
             tests/config_util_test.cpp \
             tests/pin_hash_util_test.cpp \
             tests/discover_util_test.cpp \
+            tests/discover_http_test.cpp \
             tests/settings_server_test.cpp \
             tests/home_tile_plan_test.cpp \
             tests/json_util_test.cpp
