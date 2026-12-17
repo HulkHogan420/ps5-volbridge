@@ -32,7 +32,7 @@ Options:
   --host <ip>        PS5 LAN address (or set PS5_HOST)
   --engine <url>     ps5upload engine URL (or set PS5UPLOAD_URL)
                      default: http://127.0.0.1:19113
-  --version <tag>    Release tag to download, e.g. v2.2.0 (default: latest)
+  --version <tag>    Release tag to download, e.g. v2.2.1 (default: latest)
   --file <path>      Install a local volbridge.elf instead of downloading
   --allow-unverified Download without SHA-256 verification (not recommended)
   --uninstall        Remove local/volbridge from autoload and Payload Manager

@@ -5,13 +5,26 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
-## Unreleased
+## v2.2.1 — Setup panel fix and refreshed docs
+
+Keeps the built-in **Setup** panel hidden until requested and refreshes the
+README graphics for the 17-adapter v2.2.0 feature set.
 
 ### Fixed
 - Keep the built-in output **Setup** panel hidden until its button is clicked;
   refreshing the page while unlocked could leave an empty Setup section visible.
 - Clarify the discovery hint to mention built-in output rules and custom-profile
   discovery rules.
+
+### Docs
+- Regenerated the settings page, outputs manager, discovery GIF and 1280×640
+  social preview with v2.2.0 demo data, and added an Output Setup/pairing
+  screenshot to the README.
+
+### Notes
+- Host-only web UI/docs update: replace `volbridge.elf` and restart the payload;
+  config files, API routes, UDP protocol, tile ID and installer behavior are
+  unchanged.
 
 ## v2.2.0 — Wide-net adapters, pairing, and profile upgrades
 
