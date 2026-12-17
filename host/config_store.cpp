@@ -29,6 +29,14 @@ int64_t monotonic_ms() {
   return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
+struct WriteLockGuard {
+  explicit WriteLockGuard(pthread_mutex_t *mu) : mu_(mu) {
+    pthread_mutex_lock(mu_);
+  }
+  ~WriteLockGuard() { pthread_mutex_unlock(mu_); }
+  pthread_mutex_t *mu_;
+};
+
 bool random_pin_salt(uint8_t salt[ps5vol::web::kPinSaltBytes]) {
   const int fd = open("/dev/urandom", O_RDONLY);
   if (fd < 0) return false;
@@ -138,6 +146,11 @@ ps5vol::web::ConfigReadStatus ConfigStore::load(ps5vol::web::ConfigValues &out,
 }
 
 bool ConfigStore::write_values(const ps5vol::web::ConfigValues &values) {
+  WriteLockGuard guard(&write_mu_);
+  return write_values_locked(values);
+}
+
+bool ConfigStore::write_values_locked(const ps5vol::web::ConfigValues &values) {
   using namespace ps5vol::web;
   const std::string path = config_path();
   const size_t slash = path.rfind('/');
@@ -212,6 +225,7 @@ bool ConfigStore::write(const std::string &ip, int step,
 
 void ConfigStore::migrate_legacy_pin() {
   using namespace ps5vol::web;
+  WriteLockGuard guard(&write_mu_);
   const std::string path = config_path();
   std::string text;
   if (read_config_file(path, text) != ConfigReadStatus::Ok) return;
@@ -225,7 +239,7 @@ void ConfigStore::migrate_legacy_pin() {
     return;
   }
   updated.settings_pin.clear();
-  if (!write_values(updated)) {
+  if (!write_values_locked(updated)) {
     LOG_WARN("ps5vol-web: could not remove legacy plaintext PIN");
     return;
   }

@@ -165,27 +165,28 @@ inline void pbkdf2_sha256_32(const std::string &pin, const uint8_t salt[16],
     ipad[i] = static_cast<uint8_t>(key[i] ^ 0x36);
     opad[i] = static_cast<uint8_t>(key[i] ^ 0x5c);
   }
+  if (iterations == 0) iterations = 1;
   const uint8_t block_index[4] = {0, 0, 0, 1};
   uint8_t inner[32], u[32], acc[32];
+  Sha256 inner_base;
+  inner_base.update(ipad, sizeof(ipad));
+  Sha256 outer_base;
+  outer_base.update(opad, sizeof(opad));
   {
-    Sha256 in;
-    in.update(ipad, sizeof(ipad));
+    Sha256 in = inner_base;
     in.update(salt, 16);
     in.update(block_index, sizeof(block_index));
     in.finish(inner);
-    Sha256 outer;
-    outer.update(opad, sizeof(opad));
+    Sha256 outer = outer_base;
     outer.update(inner, sizeof(inner));
     outer.finish(u);
   }
   std::memcpy(acc, u, sizeof(acc));
   for (uint32_t j = 1; j < iterations; ++j) {
-    Sha256 in;
-    in.update(ipad, sizeof(ipad));
+    Sha256 in = inner_base;
     in.update(u, sizeof(u));
     in.finish(inner);
-    Sha256 outer;
-    outer.update(opad, sizeof(opad));
+    Sha256 outer = outer_base;
     outer.update(inner, sizeof(inner));
     outer.finish(u);
     for (size_t i = 0; i < sizeof(acc); ++i)
@@ -273,6 +274,7 @@ inline bool is_valid_pin_hash(const std::string &encoded) {
 inline std::string encode_pin_hash(const std::string &pin,
                                    const uint8_t salt[kPinSaltBytes],
                                    uint32_t iterations = kPinHashIterations) {
+  if (iterations == 0 || iterations > kPinHashMaxIterations) return {};
   uint8_t dk[kPinHashBytes];
   pin_hash_detail::pbkdf2_sha256_32(pin, salt, iterations, dk);
   return "pbkdf2-sha256$" + std::to_string(iterations) + "$" +

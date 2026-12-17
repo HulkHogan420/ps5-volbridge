@@ -19,7 +19,7 @@ protected:
 private:
   bool query_line(const std::string &command, const std::string &prefix,
                   std::string &line, std::string &error);
-  void send_command(const std::string &command);
+  bool send_command(const std::string &command, std::string &error);
 };
 
 } // namespace ps5vol::host

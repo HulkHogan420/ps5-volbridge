@@ -51,10 +51,12 @@ private:
   };
 
   void clear_pin_verify_cache();
+  bool write_values_locked(const ps5vol::web::ConfigValues &values);
   ConfigCache cache_;
   pthread_mutex_t cache_mu_ = PTHREAD_MUTEX_INITIALIZER;
   PinVerifyCache pin_cache_;
   pthread_mutex_t pin_cache_mu_ = PTHREAD_MUTEX_INITIALIZER;
+  pthread_mutex_t write_mu_ = PTHREAD_MUTEX_INITIALIZER;
 };
 
 ConfigStore &config_store();

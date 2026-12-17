@@ -223,6 +223,10 @@ bool TcpSocket::read_line(std::string &line, int timeout_ms, std::string &error,
       return false;
     }
     const int left = remaining_ms(deadline);
+    if (left <= 0) {
+      error = "timeout";
+      return false;
+    }
     bool got_eof = false;
     if (!fill_pending(left, error, &got_eof)) {
       if (eof) *eof = got_eof;
@@ -246,6 +250,10 @@ bool TcpSocket::read_exact(void *out, size_t len, int timeout_ms,
       continue;
     }
     const int left = remaining_ms(deadline);
+    if (left <= 0) {
+      error = "timeout";
+      return false;
+    }
     bool got_eof = false;
     if (!fill_pending(left, error, &got_eof)) return false;
   }

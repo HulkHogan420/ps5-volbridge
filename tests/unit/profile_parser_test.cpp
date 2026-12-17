@@ -155,6 +155,13 @@ int main() {
                  "\"volume_down\":[{\"path\":\"/d\"}]}}",
                  "reserved header");
   expect_invalid("{\"schema\":1,\"id\":\"x\",\"name\":\"X\","
+                 "\"status\":{\"path\":\"/s\",\"headers\":{\"X-Test\":"
+                 "\"bad\\u0000value\"},"
+                 "\"volume\":{\"type\":\"json\",\"path\":\"v\"}},"
+                 "\"commands\":{\"volume_up\":[{\"path\":\"/u\"}],"
+                 "\"volume_down\":[{\"path\":\"/d\"}]}}",
+                 "control character header");
+  expect_invalid("{\"schema\":1,\"id\":\"x\",\"name\":\"X\","
                  "\"status\":{\"path\":\"/s\",\"volume\":{\"type\":\"json\","
                  "\"path\":\"v\"}},\"commands\":{\"volume_up\":[{\"path\":"
                  "\"/u\",\"body\":\"{unknown}\"}],\"volume_down\":[{\"path\":"

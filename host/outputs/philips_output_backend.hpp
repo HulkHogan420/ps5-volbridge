@@ -14,6 +14,9 @@ public:
       : HttpOutputBase(std::move(transport), "philips_js",
                        "Philips TV (JointSpace)") {}
 
+  bool configure(const OutputConfig &cfg) override;
+  void reset() override;
+
 protected:
   int default_port() const override { return 1925; }
   bool fetch_status(int &volume_norm, int &mute, std::string &error) override;

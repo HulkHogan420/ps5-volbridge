@@ -203,6 +203,20 @@ inline bool http_status_is_200(const std::string &status_line) {
 
 enum class HttpParseStatus { NeedMore, Ok, Invalid };
 
+inline bool transfer_encoding_is_chunked(const std::string &value) {
+  size_t pos = 0;
+  std::string last;
+  while (pos <= value.size()) {
+    const size_t comma = value.find(',', pos);
+    const size_t end = comma == std::string::npos ? value.size() : comma;
+    const std::string token = lower(trim(value.substr(pos, end - pos)));
+    if (!token.empty()) last = token;
+    if (comma == std::string::npos) break;
+    pos = comma + 1;
+  }
+  return last == "chunked";
+}
+
 struct HttpResponseHead {
   bool chunked = false;
   bool has_content_length = false;
@@ -225,15 +239,22 @@ inline HttpParseStatus parse_http_response_head(const std::string &raw,
           : raw.substr(0, first_eol);
   if (!http_status_is_200(status)) return HttpParseStatus::Invalid;
   const std::string headers = raw.substr(0, header_end);
-  std::string te;
-  if (extract_header(headers, "transfer-encoding", te) &&
-      lower(te).find("chunked") != std::string::npos) {
+  if (ps5vol::web::header_count(headers.data(), headers.size(),
+                                "Transfer-Encoding") > 1 ||
+      ps5vol::web::header_count(headers.data(), headers.size(),
+                                "Content-Length") > 1)
+    return HttpParseStatus::Invalid;
+  std::string te, cl;
+  const bool has_te = extract_header(headers, "transfer-encoding", te);
+  const bool has_cl = extract_header(headers, "content-length", cl);
+  if (has_te && has_cl) return HttpParseStatus::Invalid;
+  if (has_te) {
+    if (!transfer_encoding_is_chunked(te)) return HttpParseStatus::Invalid;
     out.chunked = true;
-  } else {
-    std::string cl;
-    if (extract_header(headers, "content-length", cl) &&
-        ps5vol::web::parse_content_length(cl, &out.content_length))
-      out.has_content_length = true;
+  } else if (has_cl) {
+    if (!ps5vol::web::parse_content_length(cl, &out.content_length))
+      return HttpParseStatus::Invalid;
+    out.has_content_length = true;
   }
   out.needs_eof = !out.chunked && !out.has_content_length;
   out.body_offset = header_end + 4;
@@ -290,13 +311,20 @@ inline void xml_append_utf8(unsigned long cp, std::string &out) {
 
 inline std::string xml_decode(const std::string &s) {
   std::string out;
+  out.reserve(s.size());
   for (size_t i = 0; i < s.size(); ++i) {
     if (s[i] != '&') {
       out.push_back(s[i]);
       continue;
     }
-    const size_t semi = s.find(';', i + 1);
-    if (semi == std::string::npos || semi - i > 12) {
+    size_t semi = std::string::npos;
+    for (size_t k = i + 1; k < s.size() && k <= i + 12; ++k) {
+      if (s[k] == ';') {
+        semi = k;
+        break;
+      }
+    }
+    if (semi == std::string::npos) {
       out.push_back('&');
       continue;
     }
@@ -358,34 +386,70 @@ inline std::string xml_decode(const std::string &s) {
   return out;
 }
 
+inline size_t xml_find_gt(const std::string &xml, size_t start) {
+  char quote = 0;
+  for (size_t i = start; i < xml.size(); ++i) {
+    const char c = xml[i];
+    if (quote) {
+      if (c == quote) quote = 0;
+    } else if (c == '"' || c == '\'') {
+      quote = c;
+    } else if (c == '>') {
+      return i;
+    }
+  }
+  return std::string::npos;
+}
+
+inline bool xml_tag_boundary(char c) {
+  return xml_is_space(c) || c == '>' || c == '/';
+}
+
 inline std::string xml_attribute(const std::string &xml, const char *tag,
                                  const char *attr) {
   const std::string open_start = std::string("<") + tag;
+  const std::string attr_name(attr);
   size_t pos = 0;
   while ((pos = xml.find(open_start, pos)) != std::string::npos) {
     const size_t after = pos + open_start.size();
-    if (after >= xml.size() ||
-        (xml[after] != '>' && xml[after] != '/' && !xml_is_space(xml[after]))) {
+    if (after >= xml.size() || !xml_tag_boundary(xml[after])) {
       pos = after;
       continue;
     }
-    const size_t gt = xml.find('>', after);
+    const size_t gt = xml_find_gt(xml, after);
     if (gt == std::string::npos) return "";
-    const std::string tag_text = xml.substr(after, gt - after);
-    const std::string needle = std::string(attr) + "=";
-    size_t search = 0;
-    while ((search = tag_text.find(needle, search)) != std::string::npos) {
-      if (search > 0 && !xml_is_space(tag_text[search - 1])) {
-        search += needle.size();
+    size_t p = after;
+    while (p < gt) {
+      while (p < gt && (xml_is_space(xml[p]) || xml[p] == '/'))
+        ++p;
+      if (p >= gt) break;
+      const size_t name_start = p;
+      while (p < gt && !xml_is_space(xml[p]) && xml[p] != '=' && xml[p] != '/')
+        ++p;
+      const size_t name_end = p;
+      while (p < gt && xml_is_space(xml[p]))
+        ++p;
+      if (p >= gt || xml[p] != '=') continue;
+      ++p;
+      while (p < gt && xml_is_space(xml[p]))
+        ++p;
+      if (p >= gt) return "";
+      const char quote = xml[p];
+      if (quote != '"' && quote != '\'') {
+        while (p < gt && !xml_is_space(xml[p]))
+          ++p;
+        if (name_end - name_start == attr_name.size() &&
+            xml.compare(name_start, name_end - name_start, attr_name) == 0)
+          return "";
         continue;
       }
-      size_t value_pos = search + needle.size();
-      if (value_pos >= tag_text.size()) return "";
-      const char quote = tag_text[value_pos];
-      if (quote != '"' && quote != '\'') return "";
-      const size_t end = tag_text.find(quote, value_pos + 1);
-      if (end == std::string::npos) return "";
-      return xml_decode(tag_text.substr(value_pos + 1, end - value_pos - 1));
+      ++p;
+      const size_t value_end = xml.find(quote, p);
+      if (value_end == std::string::npos || value_end > gt) return "";
+      if (name_end - name_start == attr_name.size() &&
+          xml.compare(name_start, name_end - name_start, attr_name) == 0)
+        return xml_decode(xml.substr(p, value_end - p));
+      p = value_end + 1;
     }
     pos = gt + 1;
   }
@@ -395,31 +459,69 @@ inline std::string xml_attribute(const std::string &xml, const char *tag,
 inline std::string xml_tag(const std::string &xml, const char *tag) {
   const std::string open_start = std::string("<") + tag;
   const std::string close_start = std::string("</") + tag;
+  const size_t close_name_len = close_start.size();
   size_t pos = 0;
   while ((pos = xml.find(open_start, pos)) != std::string::npos) {
     const size_t after = pos + open_start.size();
-    if (after >= xml.size() ||
-        (xml[after] != '>' && xml[after] != '/' && !xml_is_space(xml[after]))) {
+    if (after >= xml.size() || !xml_tag_boundary(xml[after])) {
       pos = after;
       continue;
     }
-    const size_t gt = xml.find('>', after);
+    const size_t gt = xml_find_gt(xml, after);
     if (gt == std::string::npos) return "";
-    if (gt > 0 && xml[gt - 1] == '/') {
+    size_t back = gt;
+    while (back > after && xml_is_space(xml[back - 1]))
+      --back;
+    if (back > after && xml[back - 1] == '/') {
       pos = gt + 1;
       continue;
     }
     const size_t value_start = gt + 1;
-    const size_t close = xml.find(close_start, value_start);
-    if (close == std::string::npos) return "";
-    size_t close_after = close + close_start.size();
-    while (close_after < xml.size() && xml_is_space(xml[close_after]))
-      ++close_after;
-    if (close_after >= xml.size() || xml[close_after] != '>') {
-      pos = after;
-      continue;
+    size_t search = value_start;
+    int depth = 1;
+    bool found = false;
+    size_t found_close = std::string::npos;
+    while (search < xml.size()) {
+      size_t next_open = xml.find(open_start, search);
+      while (next_open != std::string::npos) {
+        const size_t a = next_open + open_start.size();
+        if (a < xml.size() && xml_tag_boundary(xml[a])) break;
+        next_open = xml.find(open_start, next_open + 1);
+      }
+      size_t next_close = xml.find(close_start, search);
+      while (next_close != std::string::npos) {
+        size_t a = next_close + close_name_len;
+        while (a < xml.size() && xml_is_space(xml[a]))
+          ++a;
+        if (a < xml.size() && xml[a] == '>') break;
+        next_close = xml.find(close_start, next_close + 1);
+      }
+      if (next_close == std::string::npos) return "";
+      if (next_open != std::string::npos && next_open < next_close) {
+        const size_t ogt = xml_find_gt(xml, next_open + open_start.size());
+        if (ogt == std::string::npos) return "";
+        size_t oback = ogt;
+        const size_t oafter = next_open + open_start.size();
+        while (oback > oafter && xml_is_space(xml[oback - 1]))
+          --oback;
+        if (!(oback > oafter && xml[oback - 1] == '/')) ++depth;
+        search = ogt + 1;
+      } else {
+        --depth;
+        const size_t cgt = xml_find_gt(xml, next_close + close_name_len);
+        if (cgt == std::string::npos) return "";
+        if (depth == 0) {
+          found = true;
+          found_close = next_close;
+          break;
+        }
+        search = cgt + 1;
+      }
     }
-    return xml_decode(trim(xml.substr(value_start, close - value_start)));
+    if (found)
+      return xml_decode(
+          trim(xml.substr(value_start, found_close - value_start)));
+    return "";
   }
   return "";
 }

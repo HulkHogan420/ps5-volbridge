@@ -5,19 +5,30 @@ header. The generated page keeps the __BUTTONS__ placeholder, which the host
 replaces from the shared button table at startup."""
 import argparse
 import pathlib
+import re
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DELIM = "PS5VOLPAGE"
+CSS_MARKER = "/*__APP_CSS__*/"
+JS_MARKER = "//__APP_JS__"
 
 
 def build_page(web_dir: pathlib.Path) -> str:
     html = (web_dir / "index.html").read_text(encoding="utf-8")
     css = (web_dir / "app.css").read_text(encoding="utf-8")
     js = (web_dir / "app.js").read_text(encoding="utf-8")
-    for marker in ("/*__APP_CSS__*/", "//__APP_JS__"):
-        if marker not in html:
-            raise SystemExit("web/index.html is missing placeholder %s" % marker)
-    page = html.replace("/*__APP_CSS__*/", css).replace("//__APP_JS__", js)
+    for marker in (CSS_MARKER, JS_MARKER):
+        if html.count(marker) != 1:
+            raise SystemExit(
+                "web/index.html must contain exactly one %s placeholder" % marker
+            )
+    # Substitute in one pass over the original template so a marker appearing
+    # inside CSS/JS text cannot capture the other replacement.
+    page = re.sub(
+        re.escape(CSS_MARKER) + "|" + re.escape(JS_MARKER),
+        lambda match: css if match.group(0) == CSS_MARKER else js,
+        html,
+    )
     if "__BUTTONS__" not in page:
         raise SystemExit("web/index.html or web/app.js is missing __BUTTONS__")
     if f"){DELIM}\"" in page:

@@ -17,7 +17,23 @@ std::string query_param(const std::string &message, const char *key) {
   return message.substr(start, end == std::string::npos ? end : end - start);
 }
 
+bool valid_pid(const std::string &pid) {
+  if (pid.empty() || pid.size() > 32) return false;
+  for (const unsigned char c : pid) {
+    const bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                    (c >= 'A' && c <= 'Z') || c == '_' || c == '-';
+    if (!ok) return false;
+  }
+  return true;
+}
+
 } // namespace
+
+bool HeosOutputBackend::configure(const OutputConfig &cfg) {
+  const bool changed = TcpOutputBase::configure(cfg);
+  if (changed) pid_.clear();
+  return changed;
+}
 
 bool HeosOutputBackend::setup_connection(std::string &error) {
   if (!ensure_connected(error)) return false;
@@ -63,6 +79,10 @@ bool HeosOutputBackend::ensure_pid(std::string &error) {
   if (!pid_.empty()) return true;
   const std::string configured = config_.option("pid");
   if (!configured.empty()) {
+    if (!valid_pid(configured)) {
+      error = "invalid HEOS pid";
+      return false;
+    }
     pid_ = configured;
     return true;
   }
@@ -96,8 +116,9 @@ bool HeosOutputBackend::ensure_pid(std::string &error) {
   } else if (first_pid->is_string()) {
     pid_ = first_pid->string_value;
   }
-  if (pid_.empty()) {
+  if (!valid_pid(pid_)) {
     error = "invalid HEOS pid";
+    pid_.clear();
     return false;
   }
   return true;

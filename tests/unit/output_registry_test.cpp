@@ -112,6 +112,33 @@ int main() {
       "output=musiccast\nwiim_ip=192.168.1.71\nwiim_scheme=https\n");
   assert(output_config_from_values(musiccast_cfg).scheme.empty());
 
+  OutputConfig current;
+  current.id = "vizio";
+  current.ip = "192.168.1.80";
+  current.scheme = "https";
+  current.port = 7345;
+  current.step = 2;
+  current.options = {{"auth_token", "old"}};
+  OutputConfig next = current;
+  next.port = 0; /* 0 means "backend default"; resolved port stays valid */
+  next.scheme.clear();
+  assert(!output_config_differs(current, next));
+  next = current;
+  next.options = {{"auth_token", "new"}};
+  assert(output_config_differs(current, next));
+  next = current;
+  next.step = 3;
+  assert(output_config_differs(current, next));
+  next = current;
+  next.ip = "192.168.1.81";
+  assert(output_config_differs(current, next));
+  next = current;
+  next.port = 9000;
+  assert(output_config_differs(current, next));
+  next = current;
+  next.base_path = "/amp";
+  assert(output_config_differs(current, next));
+
   // Discovery rules are stored with descriptors and can match by manufacturer,
   // model or name with case-insensitive substring patterns.
   ps5vol::discover::DiscoveryRule rule;

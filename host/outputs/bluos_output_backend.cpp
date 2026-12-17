@@ -3,6 +3,8 @@
 
 #include "discovery_util.hpp"
 
+#include <cerrno>
+#include <climits>
 #include <cstdlib>
 #include <string>
 
@@ -13,8 +15,11 @@ namespace {
 bool parse_int_attr(const std::string &text, int &out) {
   if (text.empty()) return false;
   char *end = nullptr;
+  errno = 0;
   const long value = std::strtol(text.c_str(), &end, 10);
-  if (!end || *end != '\0') return false;
+  if (!end || *end != '\0' || errno == ERANGE || value < INT_MIN ||
+      value > INT_MAX)
+    return false;
   out = static_cast<int>(value);
   return true;
 }

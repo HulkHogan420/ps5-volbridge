@@ -31,6 +31,8 @@ int main() {
          "pbkdf2-sha256$2$000102030405060708090a0b0c0d0e0f$"
          "740bef08a347a9d2edae7b3e207cf93c18551af5b5f410a0749f5ed0395c89dc");
   assert(verify_pin_hash(encode_pin_hash(long_pin, salt, 2), long_pin));
+  assert(encode_pin_hash("pin", salt, 0).empty());
+  assert(encode_pin_hash("pin", salt, kPinHashMaxIterations + 1).empty());
 
   ParsedPinHash parsed;
   assert(parse_pin_hash(encoded, parsed));
@@ -86,6 +88,13 @@ int main() {
       parse_config_text("settings_pin=oldpin\nsettings_pin_hash=bogus\n");
   assert(bad_hash.settings_pin_hash.empty());
   assert(verify_config_pin(bad_hash, "oldpin"));
+
+  // Rendering a legacy-only value preserves the plaintext PIN rather than
+  // silently dropping PIN protection unless the caller hashed/cleared it.
+  const ConfigValues keep_legacy = parse_config_text(legacy_only);
+  const std::string kept_legacy = render_config(legacy_only, keep_legacy);
+  assert(kept_legacy.find("settings_pin=oldpin\n") != std::string::npos);
+  assert(verify_config_pin(parse_config_text(kept_legacy), "oldpin"));
 
   // Verification-cache fingerprints depend on both the stored hash and PIN.
   const std::string fp = pin_verify_fingerprint(encoded, "secret1");

@@ -164,7 +164,8 @@ bool HttpProfileOutput::configure(const OutputConfig &cfg) {
   const bool endpoint_changed =
       !configured_ || config_.id != resolved.id || config_.ip != resolved.ip ||
       config_.scheme != resolved.scheme || config_.port != resolved.port ||
-      config_.base_path != resolved.base_path;
+      config_.base_path != resolved.base_path ||
+      config_.options != resolved.options;
   config_ = resolved;
   configured_ = true;
   if (endpoint_changed) {
@@ -245,69 +246,91 @@ std::string HttpProfileOutput::basic_path() const {
   return profile_.base_path;
 }
 
+int HttpProfileOutput::effective_port() const {
+  if (config_.port > 0) return config_.port;
+  if (profile_.default_port > 0) return profile_.default_port;
+  const std::string scheme =
+      config_.scheme.empty() ? profile_.default_scheme : config_.scheme;
+  return scheme == "https" ? 443 : 80;
+}
+
+bool HttpProfileOutput::resolve_template_value(const TemplateContext &ctx,
+                                               const std::string &name,
+                                               std::string &value) const {
+  if (name == "ip") {
+    value = ctx.ip;
+    return true;
+  }
+  if (name == "scheme") {
+    value = ctx.scheme;
+    return true;
+  }
+  if (name == "port") {
+    value = std::to_string(ctx.port);
+    return true;
+  }
+  if (name == "base_path") {
+    value = ctx.base_path;
+    return true;
+  }
+  if (name == "volume") {
+    value = std::to_string(ctx.volume_dev);
+    return true;
+  }
+  if (name == "volume_norm") {
+    value = std::to_string(ctx.volume_norm);
+    return true;
+  }
+  if (name == "volume_ratio") {
+    value = ratio_text(ctx.volume_norm);
+    return true;
+  }
+  if (name == "target") {
+    value = std::to_string(ctx.target_dev);
+    return true;
+  }
+  if (name == "target_norm") {
+    value = std::to_string(ctx.target_norm);
+    return true;
+  }
+  if (name == "target_ratio") {
+    value = ratio_text(ctx.target_norm);
+    return true;
+  }
+  if (name == "step") {
+    value = std::to_string(ctx.step);
+    return true;
+  }
+  if (name == "delta") {
+    value = std::to_string(ctx.delta);
+    return true;
+  }
+  if (name == "mute") {
+    value = std::to_string(ctx.mute);
+    return true;
+  }
+  return false;
+}
+
 bool HttpProfileOutput::build_url(const std::string &path_template,
                                   const TemplateContext &ctx, std::string &url,
                                   std::string &error) const {
   const auto value_for = [&](const std::string &name, std::string &value) {
-    if (name == "ip") {
-      value = ctx.ip;
-      return true;
-    }
-    if (name == "scheme") {
-      value = ctx.scheme;
-      return true;
-    }
-    if (name == "port") {
-      value = std::to_string(ctx.port);
-      return true;
-    }
-    if (name == "base_path") {
-      value = ctx.base_path;
-      return true;
-    }
-    if (name == "volume") {
-      value = std::to_string(ctx.volume_dev);
-      return true;
-    }
-    if (name == "volume_norm") {
-      value = std::to_string(ctx.volume_norm);
-      return true;
-    }
-    if (name == "volume_ratio") {
-      value = ratio_text(ctx.volume_norm);
-      return true;
-    }
-    if (name == "target") {
-      value = std::to_string(ctx.target_dev);
-      return true;
-    }
-    if (name == "target_norm") {
-      value = std::to_string(ctx.target_norm);
-      return true;
-    }
-    if (name == "target_ratio") {
-      value = ratio_text(ctx.target_norm);
-      return true;
-    }
-    if (name == "step") {
-      value = std::to_string(ctx.step);
-      return true;
-    }
-    if (name == "delta") {
-      value = std::to_string(ctx.delta);
-      return true;
-    }
-    if (name == "mute") {
-      value = std::to_string(ctx.mute);
-      return true;
-    }
-    return false;
+    return resolve_template_value(ctx, name, value);
   };
   std::string path;
   if (!replace_placeholders(path_template, value_for, path, error))
     return false;
-  const std::string base = basic_path();
-  if (!base.empty() && path.rfind(base, 0) != 0) path = base + path;
+  std::string base = basic_path();
+  while (!base.empty() && base.back() == '/')
+    base.pop_back();
+  if (!base.empty()) {
+    const bool already_prefixed =
+        path == base ||
+        (path.size() > base.size() && path.compare(0, base.size(), base) == 0 &&
+         path[base.size()] == '/');
+    if (!already_prefixed) path = base + path;
+  }
   if (path.empty() || path[0] != '/') {
     error = "resolved path must start with '/'";
     return false;
@@ -325,59 +348,7 @@ bool HttpProfileOutput::run_step(const ProfileRequestStep &step,
   request.method = step.method;
   if (!build_url(step.path, ctx, request.url, error)) return false;
   const auto value_for = [&](const std::string &name, std::string &value) {
-    if (name == "ip") {
-      value = ctx.ip;
-      return true;
-    }
-    if (name == "scheme") {
-      value = ctx.scheme;
-      return true;
-    }
-    if (name == "port") {
-      value = std::to_string(ctx.port);
-      return true;
-    }
-    if (name == "base_path") {
-      value = ctx.base_path;
-      return true;
-    }
-    if (name == "volume") {
-      value = std::to_string(ctx.volume_dev);
-      return true;
-    }
-    if (name == "volume_norm") {
-      value = std::to_string(ctx.volume_norm);
-      return true;
-    }
-    if (name == "volume_ratio") {
-      value = ratio_text(ctx.volume_norm);
-      return true;
-    }
-    if (name == "target") {
-      value = std::to_string(ctx.target_dev);
-      return true;
-    }
-    if (name == "target_norm") {
-      value = std::to_string(ctx.target_norm);
-      return true;
-    }
-    if (name == "target_ratio") {
-      value = ratio_text(ctx.target_norm);
-      return true;
-    }
-    if (name == "step") {
-      value = std::to_string(ctx.step);
-      return true;
-    }
-    if (name == "delta") {
-      value = std::to_string(ctx.delta);
-      return true;
-    }
-    if (name == "mute") {
-      value = std::to_string(ctx.mute);
-      return true;
-    }
-    return false;
+    return resolve_template_value(ctx, name, value);
   };
   if (!replace_placeholders(step.body, value_for, request.body, error))
     return false;
@@ -415,7 +386,7 @@ bool HttpProfileOutput::fetch_status(std::string &error) {
   ctx.scheme =
       config_.scheme.empty() ? profile_.default_scheme : config_.scheme;
   ctx.ip = config_.ip;
-  ctx.port = config_.port > 0 ? config_.port : profile_.default_port;
+  ctx.port = effective_port();
   ctx.base_path = basic_path();
   ctx.step = config_.step;
   ctx.mute = 0;
@@ -461,6 +432,7 @@ bool HttpProfileOutput::fetch_status(std::string &error) {
   int volume_dev = 0;
   if (!read_volume(volume_dev)) return false;
   int mute = 0;
+  bool have_mute = true;
   if (profile_.mute_parser.kind == ProfileValueParser::Kind::Json) {
     if (!ensure_json()) return false;
     const json::Value *v = json::get_path(root, profile_.mute_parser.expr);
@@ -483,10 +455,12 @@ bool HttpProfileOutput::fetch_status(std::string &error) {
       error = "could not parse status mute";
       return false;
     }
+  } else {
+    have_mute = false;
   }
 
   volume_ = device_to_norm(volume_dev);
-  mute_ = mute;
+  if (have_mute) mute_ = mute;
   return true;
 }
 
@@ -515,12 +489,15 @@ bool HttpProfileOutput::send_mute(int target, int64_t now_ms) {
     steps = &profile_.mute_off;
   else if (!profile_.mute_toggle.empty())
     steps = &profile_.mute_toggle;
-  if (!steps) return false;
+  if (!steps) {
+    set_error("mute command is not configured");
+    return false;
+  }
   TemplateContext ctx;
   ctx.scheme =
       config_.scheme.empty() ? profile_.default_scheme : config_.scheme;
   ctx.ip = config_.ip;
-  ctx.port = config_.port > 0 ? config_.port : profile_.default_port;
+  ctx.port = effective_port();
   ctx.base_path = basic_path();
   ctx.step = config_.step;
   ctx.volume_norm = volume_;
@@ -547,7 +524,7 @@ void HttpProfileOutput::toggle_mute(int64_t now_ms) {
     ctx.scheme =
         config_.scheme.empty() ? profile_.default_scheme : config_.scheme;
     ctx.ip = config_.ip;
-    ctx.port = config_.port > 0 ? config_.port : profile_.default_port;
+    ctx.port = effective_port();
     ctx.base_path = basic_path();
     ctx.step = config_.step;
     ctx.volume_norm = volume_;
@@ -560,10 +537,7 @@ void HttpProfileOutput::toggle_mute(int64_t now_ms) {
       set_error(error);
       return;
     }
-    if (mute_ == 0)
-      mute_ = 1;
-    else if (mute_ == 1)
-      mute_ = 0;
+    mute_ = mute_ == 1 ? 0 : 1;
     last_sync_ms_ = monotonic_ms();
     return;
   }
@@ -582,6 +556,7 @@ void HttpProfileOutput::send_volume_delta(int delta, int64_t now_ms) {
       } else {
         synced_ = false;
         last_attempt_ms_ = monotonic_ms();
+        set_error(sync_error);
       }
     }
     if (mute_ == 1 && profile_.unmute_on_volume) {
@@ -593,7 +568,7 @@ void HttpProfileOutput::send_volume_delta(int delta, int64_t now_ms) {
     ctx.scheme =
         config_.scheme.empty() ? profile_.default_scheme : config_.scheme;
     ctx.ip = config_.ip;
-    ctx.port = config_.port > 0 ? config_.port : profile_.default_port;
+    ctx.port = effective_port();
     ctx.base_path = basic_path();
     ctx.step = config_.step;
     ctx.volume_norm = volume_;
@@ -629,7 +604,7 @@ void HttpProfileOutput::send_volume_delta(int delta, int64_t now_ms) {
   ctx.scheme =
       config_.scheme.empty() ? profile_.default_scheme : config_.scheme;
   ctx.ip = config_.ip;
-  ctx.port = config_.port > 0 ? config_.port : profile_.default_port;
+  ctx.port = effective_port();
   ctx.base_path = basic_path();
   ctx.step = config_.step;
   ctx.volume_norm = volume_;
@@ -650,11 +625,11 @@ void HttpProfileOutput::send_volume_delta(int delta, int64_t now_ms) {
 }
 
 void HttpProfileOutput::volume_up(int64_t now_ms) {
-  send_volume_delta(config_.step, now_ms);
+  send_volume_delta(config_.step > 0 ? config_.step : 1, now_ms);
 }
 
 void HttpProfileOutput::volume_down(int64_t now_ms) {
-  send_volume_delta(-config_.step, now_ms);
+  send_volume_delta(-(config_.step > 0 ? config_.step : 1), now_ms);
 }
 
 } // namespace ps5vol::host

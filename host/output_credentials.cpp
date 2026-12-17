@@ -53,6 +53,11 @@ bool read_file(const std::string &path, std::string &text, bool &missing) {
     }
     return false;
   }
+  struct stat st {};
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return false;
+  }
   char buf[1024];
   for (;;) {
     const ssize_t n = read(fd, buf, sizeof(buf));
@@ -130,10 +135,17 @@ bool write_store(const std::string &path, const OutputMap &store,
     return false;
   }
   static std::atomic<unsigned> seq{0};
-  char tmp[640];
-  std::snprintf(tmp, sizeof(tmp), "%s.tmp.%d.%u", path.c_str(),
-                static_cast<int>(getpid()), seq.fetch_add(1));
-  const int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  char tmp[640] = {};
+  int fd = -1;
+  for (int attempt = 0; attempt < 4 && fd < 0; ++attempt) {
+    std::snprintf(tmp, sizeof(tmp), "%s.tmp.%d.%u", path.c_str(),
+                  static_cast<int>(getpid()), seq.fetch_add(1));
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0 && errno != EEXIST) {
+      error = "could not create credentials file";
+      return false;
+    }
+  }
   if (fd < 0) {
     error = "could not create credentials file";
     return false;
@@ -155,6 +167,11 @@ bool write_store(const std::string &path, const OutputMap &store,
     unlink(tmp);
     error = "could not write credentials file";
     return false;
+  }
+  const int dir_fd = open(dir.c_str(), O_RDONLY);
+  if (dir_fd >= 0) {
+    (void)fsync(dir_fd);
+    close(dir_fd);
   }
   return true;
 }

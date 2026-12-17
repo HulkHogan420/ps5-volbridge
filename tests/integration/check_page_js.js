@@ -10,15 +10,19 @@ const web = path.join(root, 'web');
 const html = fs.readFileSync(path.join(web, 'index.html'), 'utf8');
 const css = fs.readFileSync(path.join(web, 'app.css'), 'utf8');
 const js = fs.readFileSync(path.join(web, 'app.js'), 'utf8');
-if (!html.includes('/*__APP_CSS__*/')) {
-  console.error('CSS placeholder missing from web/index.html');
+const CSS_MARKER = '/*__APP_CSS__*/';
+const JS_MARKER = '//__APP_JS__';
+if (html.split(CSS_MARKER).length !== 2) {
+  console.error('CSS placeholder must appear once in web/index.html');
   process.exit(1);
 }
-if (!html.includes('//__APP_JS__')) {
-  console.error('JS placeholder missing from web/index.html');
+if (html.split(JS_MARKER).length !== 2) {
+  console.error('JS placeholder must appear once in web/index.html');
   process.exit(1);
 }
-let page = html.replace('/*__APP_CSS__*/', css).replace('//__APP_JS__', js);
+const pageTemplate = html.replace(/\/\*__APP_CSS__\*\/|\/\/__APP_JS__/g, (marker) =>
+  marker === CSS_MARKER ? css : js);
+let page = pageTemplate;
 if (!page.includes('__BUTTONS__')) {
   console.error('__BUTTONS__ placeholder missing');
   process.exit(1);

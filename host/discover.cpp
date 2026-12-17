@@ -149,7 +149,10 @@ bool http_get_body(const std::string &ip, int port, const std::string &path,
         break;
       }
     }
-    if (raw.size() > max_bytes + 8192) break;
+    if (raw.size() > max_bytes + 8192) {
+      ok = false;
+      break;
+    }
     const ssize_t n = recv(fd, buf, sizeof(buf), 0);
     if (n > 0) {
       raw.append(buf, (size_t)n);

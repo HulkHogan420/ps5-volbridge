@@ -71,6 +71,8 @@ std::atomic<int> g_clients{0};
 int g_port = kPort;
 std::string g_page_cache;
 pthread_mutex_t g_config_mu = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t g_credentials_mu = PTHREAD_MUTEX_INITIALIZER;
+pthread_mutex_t g_profiles_mu = PTHREAD_MUTEX_INITIALIZER;
 ps5vol::host::SettingsBackend *g_backend = nullptr;
 ps5vol::host::ConfigStore *g_store = nullptr;
 
@@ -83,6 +85,16 @@ int64_t monotonic_ms() {
 struct ConfigGuard {
   ConfigGuard() { pthread_mutex_lock(&g_config_mu); }
   ~ConfigGuard() { pthread_mutex_unlock(&g_config_mu); }
+};
+
+struct CredentialsGuard {
+  CredentialsGuard() { pthread_mutex_lock(&g_credentials_mu); }
+  ~CredentialsGuard() { pthread_mutex_unlock(&g_credentials_mu); }
+};
+
+struct ProfileGuard {
+  ProfileGuard() { pthread_mutex_lock(&g_profiles_mu); }
+  ~ProfileGuard() { pthread_mutex_unlock(&g_profiles_mu); }
 };
 
 const char *reason(int code) {
@@ -271,6 +283,11 @@ void respond_learn(int fd, bool start) {
 std::string read_tail(const char *path, size_t max_bytes) {
   const int fd = open(path, O_RDONLY);
   if (fd < 0) return "";
+  struct stat st {};
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return "";
+  }
   const off_t size = lseek(fd, 0, SEEK_END);
   if (size <= 0) {
     close(fd);
@@ -552,11 +569,14 @@ void handle_post_output_save(int fd, const std::string &raw_id,
     respond_error_detail(fd, 400, "profile id does not match URL id");
     return;
   }
-  if (!save_output_profile(output_profiles_dir(), body, profile, error)) {
-    respond_error_detail(fd, 500, error);
-    return;
+  {
+    ProfileGuard guard;
+    if (!save_output_profile(output_profiles_dir(), body, profile, error)) {
+      respond_error_detail(fd, 500, error);
+      return;
+    }
+    g_backend->reload_outputs();
   }
-  g_backend->reload_outputs();
   g_backend->request_reload();
   const std::string json =
       "{\"ok\":true,\"id\":\"" + ps5vol::json_escape(id) + "\"}";
@@ -581,11 +601,14 @@ void handle_delete_output(int fd, const ConfigValues &cfg,
   }
   const std::string profile_id = id.substr(7);
   std::string error;
-  if (!delete_output_profile(output_profiles_dir(), profile_id, error)) {
-    respond_error_detail(fd, error == "profile not found" ? 404 : 500, error);
-    return;
+  {
+    ProfileGuard guard;
+    if (!delete_output_profile(output_profiles_dir(), profile_id, error)) {
+      respond_error_detail(fd, error == "profile not found" ? 404 : 500, error);
+      return;
+    }
+    g_backend->reload_outputs();
   }
-  g_backend->reload_outputs();
   g_backend->request_reload();
   respond_json(fd, 200, "{\"ok\":true}");
 }
@@ -614,21 +637,24 @@ void handle_post_output_auth(int fd, const std::string &raw_id,
     respond_error_detail(fd, 400, error.empty() ? "invalid JSON body" : error);
     return;
   }
-  std::map<std::string, std::string> options;
-  (void)load_output_options(id, options);
-  for (const auto &entry : root.object) {
-    if (!entry.second.is_string()) {
-      respond_error_detail(fd, 400, "credential values must be strings");
+  {
+    CredentialsGuard guard;
+    std::map<std::string, std::string> options;
+    (void)load_output_options(id, options);
+    for (const auto &entry : root.object) {
+      if (!entry.second.is_string()) {
+        respond_error_detail(fd, 400, "credential values must be strings");
+        return;
+      }
+      if (entry.second.string_value.empty())
+        options.erase(entry.first);
+      else
+        options[entry.first] = entry.second.string_value;
+    }
+    if (!save_output_options(id, options, error)) {
+      respond_error_detail(fd, 400, error);
       return;
     }
-    if (entry.second.string_value.empty())
-      options.erase(entry.first);
-    else
-      options[entry.first] = entry.second.string_value;
-  }
-  if (!save_output_options(id, options, error)) {
-    respond_error_detail(fd, 400, error);
-    return;
   }
   g_backend->request_reload();
   respond_json(fd, 200, "{\"ok\":true}");
@@ -642,9 +668,12 @@ void handle_delete_output_auth(int fd, const std::string &raw_id) {
     return;
   }
   std::string error;
-  if (!clear_output_options(id, error)) {
-    respond_error_detail(fd, 500, error);
-    return;
+  {
+    CredentialsGuard guard;
+    if (!clear_output_options(id, error)) {
+      respond_error_detail(fd, 500, error);
+      return;
+    }
   }
   g_backend->request_reload();
   respond_json(fd, 200, "{\"ok\":true}");
@@ -698,14 +727,17 @@ void handle_post_output_pair(int fd, const std::string &raw_id,
         fd, 502, result.error.empty() ? "pairing failed" : result.error);
     return;
   }
-  std::map<std::string, std::string> options;
-  (void)load_output_options(id, options);
-  for (const auto &entry : result.credentials) {
-    if (!entry.second.empty()) options[entry.first] = entry.second;
-  }
-  if (!save_output_options(id, options, error)) {
-    respond_error_detail(fd, 500, error);
-    return;
+  {
+    CredentialsGuard guard;
+    std::map<std::string, std::string> options;
+    (void)load_output_options(id, options);
+    for (const auto &entry : result.credentials) {
+      if (!entry.second.empty()) options[entry.first] = entry.second;
+    }
+    if (!save_output_options(id, options, error)) {
+      respond_error_detail(fd, 500, error);
+      return;
+    }
   }
   g_backend->request_reload();
   const std::string json =
@@ -921,34 +953,38 @@ PinThrottleEntry *pin_entry_locked(uint32_t ip, bool create, int64_t now) {
   return e;
 }
 
-bool pin_is_locked(uint32_t ip, int64_t now) {
+enum class PinCheckResult { Locked, Invalid, Ok };
+
+/* Serializes lockout check, verification and accounting for one attempt so
+ * parallel requests cannot exceed the failure budget before it is recorded. */
+PinCheckResult pin_check_request(uint32_t ip, const ConfigValues &cfg,
+                                 bool supplied, const std::string &supplied_pin,
+                                 int64_t now) {
   pthread_mutex_lock(&g_pin_throttle_mu);
   PinThrottleEntry *e = pin_entry_locked(ip, false, now);
-  const bool locked = e && e->locked_until_ms > now;
-  pthread_mutex_unlock(&g_pin_throttle_mu);
-  return locked;
-}
-
-void pin_record_failure(uint32_t ip, int64_t now) {
-  pthread_mutex_lock(&g_pin_throttle_mu);
-  PinThrottleEntry *e = pin_entry_locked(ip, true, now);
-  if (now - e->window_start_ms > kPinFailureWindowMs) {
-    e->failures = 0;
-    e->window_start_ms = now;
+  if (e && e->locked_until_ms > now) {
+    pthread_mutex_unlock(&g_pin_throttle_mu);
+    return PinCheckResult::Locked;
   }
-  if (++e->failures >= kPinMaxFailures) {
-    e->locked_until_ms = now + kPinLockoutMs;
-    e->failures = 0;
-    e->window_start_ms = now;
+  if (supplied && g_store->verify_pin(cfg, supplied_pin)) {
+    if (e) *e = PinThrottleEntry{};
+    pthread_mutex_unlock(&g_pin_throttle_mu);
+    return PinCheckResult::Ok;
+  }
+  if (supplied && !supplied_pin.empty()) {
+    e = pin_entry_locked(ip, true, now);
+    if (now - e->window_start_ms > kPinFailureWindowMs) {
+      e->failures = 0;
+      e->window_start_ms = now;
+    }
+    if (++e->failures >= kPinMaxFailures) {
+      e->locked_until_ms = now + kPinLockoutMs;
+      e->failures = 0;
+      e->window_start_ms = now;
+    }
   }
   pthread_mutex_unlock(&g_pin_throttle_mu);
-}
-
-void pin_record_success(uint32_t ip) {
-  pthread_mutex_lock(&g_pin_throttle_mu);
-  PinThrottleEntry *e = pin_entry_locked(ip, false, 0);
-  if (e) *e = PinThrottleEntry{};
-  pthread_mutex_unlock(&g_pin_throttle_mu);
+  return PinCheckResult::Invalid;
 }
 
 /* Read at most len bytes before an absolute monotonic deadline.
@@ -1010,10 +1046,16 @@ void handle_connection(int fd) {
   }
 
   char method[16] = {}, target[256] = {}, version[16] = {};
-  const size_t first_eol = (size_t)(strstr(buf, "\r\n") - buf);
+  const char *eol = strstr(buf, "\r\n");
+  if (!eol) {
+    respond_error(fd, 400, "bad request line");
+    return;
+  }
+  const size_t first_eol = (size_t)(eol - buf);
   char first[320];
-  const size_t first_len =
+  size_t first_len =
       first_eol < sizeof(first) - 1 ? first_eol : sizeof(first) - 1;
+  if (first_len > got) first_len = got;
   memcpy(first, buf, first_len);
   first[first_len] = 0;
   if (sscanf(first, "%15s %255s %15s", method, target, version) != 3 ||
@@ -1079,7 +1121,8 @@ void handle_connection(int fd) {
     return;
   }
 
-  if ((strcmp(method, "POST") == 0 || strcmp(method, "DELETE") == 0) &&
+  if ((strncmp(target, "/api/", 5) == 0 || strcmp(method, "POST") == 0 ||
+       strcmp(method, "DELETE") == 0) &&
       !same_origin_post(buf, header_end)) {
     respond_error(fd, 403, "cross-origin request refused");
     return;
@@ -1113,19 +1156,19 @@ void handle_connection(int fd) {
         return;
       }
       const int64_t now = monotonic_ms();
-      if (pin_is_locked(peer_ip, now)) {
-        respond_error(fd, 429, "too many PIN attempts; try again later");
-        return;
-      }
       std::string supplied_pin;
       const bool supplied =
           header_value(buf, header_end, "X-PS5Vol-Pin", supplied_pin);
-      if (!supplied || !g_store->verify_pin(api_cfg, supplied_pin)) {
-        if (supplied && !supplied_pin.empty()) pin_record_failure(peer_ip, now);
+      const PinCheckResult pin_result =
+          pin_check_request(peer_ip, api_cfg, supplied, supplied_pin, now);
+      if (pin_result == PinCheckResult::Locked) {
+        respond_error(fd, 429, "too many PIN attempts; try again later");
+        return;
+      }
+      if (pin_result != PinCheckResult::Ok) {
         respond_error(fd, 401, "PIN required");
         return;
       }
-      pin_record_success(peer_ip);
     }
   }
 
@@ -1213,6 +1256,8 @@ int open_listener_socket() {
     errno = err;
     return -1;
   }
+  const int flags = fcntl(fd, F_GETFL, 0);
+  if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
   return fd;
 }
 

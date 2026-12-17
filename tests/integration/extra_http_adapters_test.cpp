@@ -2,6 +2,7 @@
 /* Socket-level tests for the additional HTTP/TCP/WebSocket/Cast adapters. */
 #include "mock_http_server.hpp"
 
+#include "json_value.hpp"
 #include "outputs/bluos_output_backend.hpp"
 #include "outputs/bravia_output_backend.hpp"
 #include "outputs/cast_output_backend.hpp"
@@ -247,9 +248,13 @@ void test_http_adapters() {
               "{\"ITEM\":{\"PAIRING_REQ_TOKEN\":555,\"CHALLENGE_TYPE\":1}}"};
     }
     if (req.path == "/pairing/pair" && req.method == "PUT") {
-      const size_t p = req.body.find("\"RESPONSE_VALUE\":\"");
-      state.pair_pin = p == std::string::npos ? "" : req.body.substr(p + 18, 4);
-      if (state.pair_pin != "1234")
+      ps5vol::json::Value root;
+      state.pair_pin.clear();
+      if (ps5vol::json::parse(req.body, root, nullptr) && root.is_object()) {
+        const ps5vol::json::Value *pin = root.find("RESPONSE_VALUE");
+        if (pin && pin->is_string()) state.pair_pin = pin->string_value;
+      }
+      if (state.pair_pin != "12\"4")
         return {200, "{\"STATUS\":{\"RESULT\":\"PAIRING_DENIED\"}}"};
       return {200, "{\"STATUS\":{\"RESULT\":\"SUCCESS\"},\"ITEM\":{"
                    "\"AUTH_TOKEN\":\"vizio-token\"}}"};
@@ -332,8 +337,22 @@ void test_http_adapters() {
     assert(p.state().volume == 22);
     p.toggle_mute(2);
     assert(p.state().mute == 1);
-    std::lock_guard<std::mutex> lock(state.mu);
-    assert(state.philips_volume == 13);
+    {
+      std::lock_guard<std::mutex> lock(state.mu);
+      assert(state.philips_volume == 13);
+    }
+    /* Reconfiguring to a new port must re-probe JointSpace instead of
+     * reusing the previous endpoint's readiness/prefix state. */
+    MockHttpServer server2([](const MockRequest &req) -> MockResponse {
+      if (req.path == "/6/system") return {200, "{}"};
+      if (req.path == "/6/audio/volume" && req.method == "GET")
+        return {200, "{\"current\":30,\"min\":0,\"max\":100,"
+                     "\"muted\":false}"};
+      return {404, "{\"error\":\"not found\"}"};
+    });
+    assert(p.configure(make_cfg("philips_js", server2.port())));
+    assert(p.open() && p.sync());
+    assert(p.state().volume == 30 && p.state().mute == 0);
   }
   // Panasonic VIERA
   {
@@ -356,6 +375,47 @@ void test_http_adapters() {
     assert(u.state().volume == 17);
     u.toggle_mute(2);
     assert(u.state().mute == 1);
+    /* A new endpoint must re-discover RenderingControl instead of keeping
+     * the old control_url_. */
+    MockHttpServer server2([](const MockRequest &req) -> MockResponse {
+      if (req.path == "/description.xml")
+        return {200,
+                "<root><device><serviceList><service>"
+                "<serviceType>urn:schemas-upnp-org:service:RenderingControl:1"
+                "</serviceType><controlURL>/upnp/control/rendering2"
+                "</controlURL></service></serviceList></device></root>",
+                "text/xml"};
+      if (req.path == "/upnp/control/rendering2" && req.method == "POST") {
+        if (req.body.find("GetVolume") != std::string::npos)
+          return {200, "<e><CurrentVolume>78</CurrentVolume></e>", "text/xml"};
+        if (req.body.find("GetMute") != std::string::npos)
+          return {200, "<e><CurrentMute>0</CurrentMute></e>", "text/xml"};
+      }
+      return {404, "not found", "text/plain"};
+    });
+    assert(u.configure(make_cfg("upnp", server2.port())));
+    assert(u.open() && u.sync());
+    assert(u.state().volume == 78 && u.state().mute == 0);
+  }
+  // Omitting the port must stay unresolved in config so fallback endpoints
+  // (1925/1926 and 1400/49152/80) remain reachable.
+  {
+    PhilipsOutputBackend p(make_transport());
+    OutputConfig cfg;
+    cfg.id = "philips_js";
+    cfg.ip = "127.0.0.1";
+    cfg.port = 0;
+    assert(p.configure(cfg));
+    assert(p.config().port == 0);
+  }
+  {
+    UpnpRenderingOutputBackend u(make_transport());
+    OutputConfig cfg;
+    cfg.id = "upnp";
+    cfg.ip = "127.0.0.1";
+    cfg.port = 0;
+    assert(u.configure(cfg));
+    assert(u.config().port == 0);
   }
   // Vizio SmartCast + pairing
   {
@@ -366,7 +426,7 @@ void test_http_adapters() {
     assert(!v.pair("", creds, error));
     assert(error.find("pairing started") != std::string::npos);
     assert(!v.pair("0000", creds, error));
-    assert(v.pair("1234", creds, error));
+    assert(v.pair("12\"4", creds, error));
     assert(creds["auth_token"] == "vizio-token");
     OutputConfig cfg =
         make_cfg("vizio", server.port(), {{"auth_token", creds["auth_token"]}});
@@ -377,6 +437,18 @@ void test_http_adapters() {
     assert(v.state().volume == 37);
     v.toggle_mute(2);
     assert(v.state().mute == 1);
+    /* Relative volume keys must unmute first on devices that stay muted. */
+    v.volume_up(3);
+    assert(v.state().mute == 0);
+    assert(v.state().volume == 39);
+    {
+      std::lock_guard<std::mutex> lock(state.mu);
+      assert(state.vizio_volume == 39);
+    }
+    {
+      std::lock_guard<std::mutex> lock(state.mu);
+      assert(!state.vizio_mute);
+    }
   }
   // Home Assistant REST meta-output
   {
@@ -407,15 +479,28 @@ public:
     if (message.namespace_id != "urn:x-cast:com.google.cast.receiver")
       return true;
     if (message.payload.find("\"GET_STATUS\"") != std::string::npos) {
+      int request_id = -1;
+      const size_t p = message.payload.find("\"requestId\":");
+      if (p != std::string::npos)
+        request_id = std::atoi(message.payload.c_str() + p + 12);
+      CastMessage stale;
+      stale.source_id = "receiver-0";
+      stale.destination_id = "sender-0";
+      stale.namespace_id = "urn:x-cast:com.google.cast.receiver";
+      stale.payload =
+          "{\"type\":\"RECEIVER_STATUS\",\"requestId\":" +
+          std::to_string(request_id + 100) +
+          ",\"status\":{\"volume\":{\"level\":0.0,\"muted\":true}}}";
+      replies.push_back(stale);
       CastMessage reply;
       reply.source_id = "receiver-0";
       reply.destination_id = "sender-0";
       reply.namespace_id = "urn:x-cast:com.google.cast.receiver";
       char buf[160];
       std::snprintf(buf, sizeof(buf),
-                    "{\"type\":\"RECEIVER_STATUS\",\"requestId\":1,"
+                    "{\"type\":\"RECEIVER_STATUS\",\"requestId\":%d,"
                     "\"status\":{\"volume\":{\"level\":%.3f,\"muted\":%s}}}",
-                    level, muted ? "true" : "false");
+                    request_id, level, muted ? "true" : "false");
       reply.payload = buf;
       replies.push_back(reply);
     } else if (message.payload.find("\"SET_VOLUME\"") != std::string::npos) {
@@ -470,12 +555,20 @@ void test_cast_encoding_and_adapter() {
   assert(cast.configure(cfg));
   assert(cast.open() && cast.sync());
   assert(cast.state().volume == 42 && cast.state().mute == 0);
+  /* Re-applying an unchanged config with the default port must not reset
+   * the connection/sync state. */
+  assert(!cast.configure(cfg));
+  assert(cast.state().synced && cast.state().volume == 42);
   cast.volume_up(1);
   assert(cast.state().volume == 44);
   assert(raw->level > 0.43 && raw->level < 0.45);
   cast.toggle_mute(2);
   assert(cast.state().mute == 1);
   assert(raw->muted);
+  /* A second status request uses a new requestId; the stale unsolicited
+   * reply injected by the fake must be ignored. */
+  assert(cast.sync());
+  assert(cast.state().volume == 44 && cast.state().mute == 1);
 }
 
 } // namespace

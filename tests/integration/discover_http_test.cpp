@@ -89,6 +89,22 @@ int main() {
   assert(!run_case("HTTP/1.0 200 OK\r\nContent-Length: 5\r\n\r\nabc", 500,
                    false, &body));
 
+  // Malformed, duplicate or conflicting framing headers are rejected instead
+  // of falling back to a close-delimited body.
+  assert(!run_case("HTTP/1.0 200 OK\r\nContent-Length: 5abc\r\n\r\nhello", 0,
+                   false, &body));
+  assert(!run_case("HTTP/1.0 200 OK\r\nContent-Length: 5\r\n"
+                   "Content-Length: 5\r\n\r\nhello",
+                   0, false, &body));
+  assert(!run_case("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+                   "Content-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+                   0, false, &body));
+
+  // An oversized close-delimited response is rejected as truncated, not
+  // silently accepted with its body cut at max_bytes.
+  assert(!run_case("HTTP/1.0 200 OK\r\n\r\n" + std::string(9000, 'A'), 0, false,
+                   &body));
+
   printf("discover http tests passed\n");
   return 0;
 }

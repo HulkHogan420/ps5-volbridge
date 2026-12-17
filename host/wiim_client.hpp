@@ -16,6 +16,7 @@ struct WiimConfig {
 
 class WiimClient {
 public:
+  ~WiimClient();
   /* Applies a new configuration and returns true when the endpoint changed
    * (which resets the HTTP connection and cached volume/mute sync state). */
   bool set_config(const WiimConfig &cfg);

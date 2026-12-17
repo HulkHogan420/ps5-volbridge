@@ -41,10 +41,12 @@ OutputCapabilities CastOutputBackend::capabilities() const {
 }
 
 bool CastOutputBackend::configure(const OutputConfig &cfg) {
-  const bool changed = !configured_ || config_.id != cfg.id ||
-                       config_.ip != cfg.ip || config_.port != cfg.port;
-  config_ = cfg;
-  if (config_.port <= 0) config_.port = 8009;
+  OutputConfig resolved = cfg;
+  if (resolved.port <= 0) resolved.port = 8009;
+  const bool changed = !configured_ || config_.id != resolved.id ||
+                       config_.ip != resolved.ip ||
+                       config_.port != resolved.port;
+  config_ = std::move(resolved);
   configured_ = true;
   if (changed) {
     reset();
@@ -123,8 +125,10 @@ bool CastOutputBackend::ensure_connected(std::string &error) {
 bool CastOutputBackend::fetch_volume_level(int &volume_norm, int &mute,
                                            std::string &error) {
   if (!ensure_connected(error)) return false;
-  const std::string payload = "{\"type\":\"GET_STATUS\",\"requestId\":" +
-                              std::to_string(request_id_++) + "}";
+  const int request_id = request_id_++;
+  const std::string payload =
+      "{\"type\":\"GET_STATUS\",\"requestId\":" + std::to_string(request_id) +
+      "}";
   if (!send_text("receiver-0", kReceiverNs, payload, error)) return false;
   for (int i = 0; i < 10; ++i) {
     CastMessage reply;
@@ -136,6 +140,10 @@ bool CastOutputBackend::fetch_volume_level(int &volume_norm, int &mute,
     const json::Value *type = root.find("type");
     if (!type || !type->is_string() || type->string_value != "RECEIVER_STATUS")
       continue;
+    int reply_id = -1;
+    const json::Value *rid = root.find("requestId");
+    if (!rid || !json::to_int(*rid, reply_id) || reply_id != request_id)
+      continue;
     const json::Value *status = root.find("status");
     const json::Value *volume =
         status && status->is_object() ? status->find("volume") : nullptr;
@@ -145,7 +153,7 @@ bool CastOutputBackend::fetch_volume_level(int &volume_norm, int &mute,
     const json::Value *level_v = volume->find("level");
     const json::Value *muted_v = volume->find("muted");
     if (!level_v || !json::to_double(*level_v, level)) continue;
-    if (muted_v) (void)json::to_mute(*muted_v, mute_value);
+    if (muted_v && !json::to_mute(*muted_v, mute_value)) continue;
     volume_norm = static_cast<int>(
         std::lround(std::max(0.0, std::min(1.0, level)) * 100.0));
     mute = mute_value ? 1 : 0;
@@ -171,7 +179,8 @@ bool CastOutputBackend::open() {
   if (!configured_ || config_.ip.empty()) return false;
   std::string error;
   if (!ensure_connected(error)) {
-    opened_ = false;
+    set_error(error);
+    reset();
     return false;
   }
   return true;
@@ -182,6 +191,7 @@ bool CastOutputBackend::sync() {
   std::string error;
   if (!request_status(error)) {
     set_error(error);
+    reset();
     return false;
   }
   return true;
@@ -208,10 +218,12 @@ void CastOutputBackend::volume_up(int64_t now_ms) {
   if (!synced_ || now_ms - last_sync_ms_ > kSyncMaxAgeMs) {
     if (!sync()) return;
   }
-  const int target = std::max(0, std::min(100, volume_ + config_.step));
+  const int step = config_.step > 0 ? config_.step : 1;
+  const int target = std::max(0, std::min(100, volume_ + step));
   std::string error;
   if (!set_volume_request(target, 0, error)) {
     set_error(error);
+    reset();
     return;
   }
   volume_ = target;
@@ -223,10 +235,12 @@ void CastOutputBackend::volume_down(int64_t now_ms) {
   if (!synced_ || now_ms - last_sync_ms_ > kSyncMaxAgeMs) {
     if (!sync()) return;
   }
-  const int target = std::max(0, std::min(100, volume_ - config_.step));
+  const int step = config_.step > 0 ? config_.step : 1;
+  const int target = std::max(0, std::min(100, volume_ - step));
   std::string error;
   if (!set_volume_request(target, 0, error)) {
     set_error(error);
+    reset();
     return;
   }
   volume_ = target;
@@ -242,6 +256,7 @@ void CastOutputBackend::toggle_mute(int64_t now_ms) {
   std::string error;
   if (!set_volume_request(volume_, target, error)) {
     set_error(error);
+    reset();
     return;
   }
   mute_ = target;

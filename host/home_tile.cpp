@@ -254,9 +254,21 @@ int remount_rw(const char *mnt) {
   return nmount(iov, sizeof(iov) / sizeof(iov[0]), MNT_UPDATE);
 }
 
+bool file_present(const char *path);
+
 /* "" or what failed (logged). Clears any mount already there first. */
 std::string mount_nullfs() {
-  if (mkdir("/system_ex/app", 0755) != 0 && errno != EEXIST) {
+  int app_mk = mkdir("/system_ex/app", 0755);
+  if (app_mk != 0 && errno == EROFS) {
+    if (remount_rw("/system_ex") == 0)
+      LOG_INFO("ps5vol: home tile remounted read-only /system_ex rw");
+    else
+      LOG_WARN("ps5vol: home tile /system_ex is read-only and the rw "
+               "remount failed errno=%d",
+               errno);
+    app_mk = mkdir("/system_ex/app", 0755);
+  }
+  if (app_mk != 0 && errno != EEXIST) {
     LOG_ERROR("ps5vol: home tile mkdir /system_ex/app failed errno=%d", errno);
     return "could not create /system_ex/app";
   }
@@ -289,7 +301,7 @@ std::string mount_nullfs() {
     return "could not mount the tile folder";
   }
   /* The bind must surface eboot.bin; a mount without it fails at launch. */
-  if (access("/system_ex/app/" VOLB_TILE_ID "/eboot.bin", F_OK) != 0) {
+  if (!file_present("/system_ex/app/" VOLB_TILE_ID "/eboot.bin")) {
     LOG_ERROR("ps5vol: home tile mount at %s shows no eboot.bin", kSystemEx);
     (void)unmount(kSystemEx, MNT_FORCE);
     return "the tile mount shows no eboot.bin";
@@ -315,10 +327,21 @@ std::string add_tile() {
     return "could not stage the tile in /user/app";
   if (std::string err = mount_nullfs(); !err.empty()) return err;
   const int fd = open(kTracker, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  const bool tracked =
-      fd >= 0 && write(fd, TILE_DIR, sizeof(TILE_DIR) - 1) ==
-                     static_cast<ssize_t>(sizeof(TILE_DIR) - 1);
-  if (fd >= 0) close(fd);
+  bool tracked = fd >= 0;
+  size_t tracker_written = 0;
+  const size_t tracker_len = sizeof(TILE_DIR) - 1;
+  while (tracked && tracker_written < tracker_len) {
+    const ssize_t w =
+        write(fd, &TILE_DIR[tracker_written], tracker_len - tracker_written);
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) {
+      tracked = false;
+      break;
+    }
+    tracker_written += static_cast<size_t>(w);
+  }
+  if (tracked && fsync(fd) != 0) tracked = false;
+  if (fd >= 0 && close(fd) != 0) tracked = false;
   if (!tracked) {
     LOG_ERROR("ps5vol: home tile write %s failed errno=%d", kTracker, errno);
     (void)unmount_nullfs();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "outputs/philips_output_backend.hpp"
 
+#include "encoding_util.hpp"
 #include "json_value.hpp"
 
 #include <algorithm>
@@ -11,47 +12,39 @@ namespace ps5vol::host {
 
 namespace {
 
-std::string base64_encode(const std::string &in) {
-  static const char *kAlphabet =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  std::string out;
-  size_t i = 0;
-  while (i + 2 < in.size()) {
-    const unsigned v = (static_cast<unsigned char>(in[i]) << 16) |
-                       (static_cast<unsigned char>(in[i + 1]) << 8) |
-                       static_cast<unsigned char>(in[i + 2]);
-    out.push_back(kAlphabet[(v >> 18) & 63]);
-    out.push_back(kAlphabet[(v >> 12) & 63]);
-    out.push_back(kAlphabet[(v >> 6) & 63]);
-    out.push_back(kAlphabet[v & 63]);
-    i += 3;
-  }
-  if (i < in.size()) {
-    unsigned v = static_cast<unsigned char>(in[i]) << 16;
-    if (i + 1 < in.size()) v |= static_cast<unsigned char>(in[i + 1]) << 8;
-    out.push_back(kAlphabet[(v >> 18) & 63]);
-    out.push_back(kAlphabet[(v >> 12) & 63]);
-    out.push_back(i + 1 < in.size() ? kAlphabet[(v >> 6) & 63] : '=');
-    out.push_back('=');
-  }
-  return out;
-}
-
 int to_norm(int device, int min_v, int max_v) {
   if (max_v <= min_v) return 0;
-  const int range = max_v - min_v;
-  int offset = device - min_v;
+  const long long range = static_cast<long long>(max_v) - min_v;
+  long long offset = static_cast<long long>(device) - min_v;
   if (offset < 0) offset = 0;
   if (offset > range) offset = range;
-  return (offset * 100 + range / 2) / range;
+  return static_cast<int>((offset * 100 + range / 2) / range);
 }
 
 int to_device(int norm, int min_v, int max_v) {
   if (max_v <= min_v) return min_v;
-  return min_v + (norm * (max_v - min_v) + 50) / 100;
+  const long long range = static_cast<long long>(max_v) - min_v;
+  return min_v +
+         static_cast<int>((static_cast<long long>(norm) * range + 50) / 100);
 }
 
 } // namespace
+
+bool PhilipsOutputBackend::configure(const OutputConfig &cfg) {
+  const bool changed = HttpOutputBase::configure(cfg);
+  if (changed) {
+    api_ready_ = false;
+    api_prefix_ = "/6";
+    scheme_ = "http";
+    port_ = 1925;
+  }
+  return changed;
+}
+
+void PhilipsOutputBackend::reset() {
+  HttpOutputBase::reset();
+  api_ready_ = false;
+}
 
 std::vector<std::pair<std::string, std::string>>
 PhilipsOutputBackend::auth_headers() const {
@@ -60,7 +53,8 @@ PhilipsOutputBackend::auth_headers() const {
   const std::string password = config_.option("password");
   if (!username.empty() || !password.empty()) {
     headers.emplace_back("Authorization",
-                         "Basic " + base64_encode(username + ":" + password));
+                         "Basic " +
+                             ps5vol::base64_encode(username + ":" + password));
   }
   return headers;
 }
@@ -89,6 +83,8 @@ bool PhilipsOutputBackend::ensure_api(std::string &error) {
   if (config_.port > 0) {
     endpoints.emplace_back(config_.scheme.empty() ? "http" : config_.scheme,
                            config_.port);
+  } else if (config_.scheme == "https") {
+    endpoints = {{"https", 1926}, {"http", 1925}};
   } else {
     endpoints = {{"http", 1925}, {"https", 1926}};
   }
@@ -135,7 +131,14 @@ bool PhilipsOutputBackend::fetch_status(int &volume_norm, int &mute,
   const json::Value *max_vj = root.find("max");
   if (!min_vj || !json::to_int(*min_vj, min_v)) min_v = 0;
   if (!max_vj || !json::to_int(*max_vj, max_v)) max_v = 100;
-  if (max_v <= min_v) max_v = min_v + 100;
+  if (max_v <= min_v) {
+    if (min_v > 2147483647 - 100) {
+      min_v = 0;
+      max_v = 100;
+    } else {
+      max_v = min_v + 100;
+    }
+  }
   min_volume_ = min_v;
   max_volume_ = max_v;
   volume_norm = to_norm(current, min_v, max_v);

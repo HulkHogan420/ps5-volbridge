@@ -5,6 +5,76 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## Unreleased
+
+Broad correctness, security and robustness pass across the host, watcher,
+settings server, web page, output adapters and tooling. No config or API
+format changes; version remains 2.2.1 until the next release is cut.
+
+### Fixed
+- **Outputs and adapters:** credential, option and pairing changes now reload
+  the active output; pairing handshakes run on the network worker thread so
+  PS5 `sceHttp`/TLS calls stay on the owning thread. Relative-volume outputs
+  now actually unmute before changing volume and surface status-sync errors.
+  Restored Philips/UPnP fallback endpoint probing when no explicit port is
+  configured, fixed profile `{port}` fallback to the scheme default, and kept
+  local mute state for profiles without a status mute parser.
+  - Cast: correlate `requestId`, validate muted values, and reconnect/close on
+    transport or protobuf errors.
+  - MusicCast: clamp feature ranges/steps and update state from the rounded
+    device volume. HEOS: invalidate cached player ID on config changes and
+    validate it. Denon: propagate send/ack errors. LG/Samsung: reconnect dead
+    sockets and surface errors correctly; LG allows unmute at volume bounds and
+    Samsung query parameters are URL-encoded. Home Assistant entity IDs are
+    validated before URL/JSON use. Panasonic/Vizio/BluOS parse device values
+    strictly; Vizio mute query failures propagate and pairing sessions are
+    tracked per IP.
+  - Transport/WebSocket: fixed 1s poll-slice timeout, expired read deadlines
+    and TLS socket timeouts (blocking socket timeouts on PS5); fragmented
+    WebSocket messages, interleaved pings, strict 101 upgrade headers,
+    handshake deadline/chunked reads, preserved post-handshake bytes and
+    reused `/dev/urandom` descriptor.
+  - HTTP/profile validation rejects control characters in headers; base-path
+    joins respect path boundaries; placeholder resolution is shared.
+- **Host services and settings API:** fixed malformed request-line parsing
+  (NUL/CRLF), made the listener nonblocking, serialized config/credential/
+  profile/PIN updates, enforced same-origin checks on all `/api/` routes and
+  rejected non-HTTP `Origin`/`Referer` schemes. Concurrent PIN attempts can no
+  longer exceed the lockout budget. Regular-file checks reject non-regular
+  config/credential/profile/log files; credential and profile writes retry
+  temp names, fsync directories, and remove superseded profile files.
+  Config writes are serialized internally, discovery framing rejects malformed
+  duplicate/conflicting headers and truncated bodies, and the network worker
+  no longer busy-spins if output creation fails or logs unknown event bytes.
+- **Home tile and watcher:** tile mount validation uses `open()` instead of
+  `access()`, tracker writes retry/fsync, read-only `/system_ex` mkdir
+  recovery covers `/system_ex/app`, and the watcher no longer restores authid
+  `0` after failed elevation or leaves sockets blocking when `fcntl` fails.
+  Pending events age from their own timestamps; transient unreadable config
+  keeps last-known controls.
+- **Parsing and performance:** XML decoding is bounded, tag/attribute parsing
+  is quote-aware and nested-tag aware, JSON rejects non-finite/overflow
+  numbers but accepts valid underflow, `get_path("$")` resolves the root;
+  PBKDF2-HMAC-SHA256 precomputes pad states (~2× faster PIN hashing/verify),
+  JSON stringification no longer allocates per node, and the settings page
+  avoids rebuilding the output list every 2s when unchanged.
+- **Web UI:** normalized non-object JSON errors, guarded concurrent PIN
+  unlocks, escaped status IP HTML, preserved richer profiles in raw mode,
+  corrected default GET command handling, guarded stale editor/list/setup
+  async responses, surfaced learn-poll errors, and fixed hidden Setup labels.
+- **Tooling:** web asset embedding substitutes markers in one pass and rejects
+  duplicate markers; release-note extraction is fence-aware with clean I/O
+  errors; `install.sh` validates release URLs, uses `--` before curl URLs,
+  handles malformed HTTP/JSON/engine responses and payload read errors, and
+  prints checksum OK in the `shasum` path.
+
+### Developer notes
+- Added regression coverage for pending event aging, header parsing without
+  final CRLF, XML/HTTP framing, JSON edge cases, legacy PIN rendering, PBKDF2
+  iteration limits, output option reloads, Cast request IDs, Vizio relative
+  unmute, profile mute/port/base-path behavior, WebSocket fragmentation and
+  HTTP/WebSocket adapters.
+
 ## v2.2.1 — Setup panel fix and refreshed docs
 
 Keeps the built-in **Setup** panel hidden until requested and refreshes the

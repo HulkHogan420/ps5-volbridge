@@ -127,15 +127,16 @@ int MusicCastOutputBackend::norm_to_device(int norm) const {
   if (norm <= 0) return dev_min_;
   if (norm >= 100) return dev_max_;
   const long long range = static_cast<long long>(dev_max_) - dev_min_;
-  int dev = dev_min_ +
-            static_cast<int>((static_cast<long long>(norm) * range + 50) / 100);
+  long long dev = static_cast<long long>(dev_min_) +
+                  (static_cast<long long>(norm) * range + 50) / 100;
   if (dev_step_ > 1) {
-    const int steps = (dev - dev_min_ + dev_step_ / 2) / dev_step_;
-    dev = dev_min_ + steps * dev_step_;
+    const long long steps =
+        (dev - dev_min_ + static_cast<long long>(dev_step_) / 2) / dev_step_;
+    dev = static_cast<long long>(dev_min_) + steps * dev_step_;
   }
   if (dev < dev_min_) dev = dev_min_;
   if (dev > dev_max_) dev = dev_max_;
-  return dev;
+  return static_cast<int>(dev);
 }
 
 bool MusicCastOutputBackend::get_json(const std::string &path,
@@ -184,12 +185,12 @@ void MusicCastOutputBackend::load_features() {
   std::string error;
   if (!get_json("/YamahaExtendedControl/v1/system/getFeatures", body, error))
     return;
-  features_loaded_ = true;
   json::Value root;
   if (!json::parse(body, root, nullptr) || !root.is_object()) return;
   const json::Value *code_v = root.find("response_code");
   int code = -1;
   if (!code_v || !json::to_int(*code_v, code) || code != 0) return;
+  features_loaded_ = true;
   const json::Value *zones = root.find("zone");
   if (!zones || !zones->is_array()) return;
   for (const json::Value &zone : zones->array) {
@@ -207,9 +208,11 @@ void MusicCastOutputBackend::load_features() {
       const json::Value *max_v = item.find("max");
       const json::Value *step_v = item.find("step");
       if (!min_v || !max_v || !json::to_int(*min_v, min) ||
-          !json::to_int(*max_v, max) || max <= min)
+          !json::to_int(*max_v, max) || max <= min ||
+          static_cast<long long>(max) - min > 100000)
         break;
-      if (step_v && json::to_int(*step_v, step) && step > 0) dev_step_ = step;
+      if (step_v && json::to_int(*step_v, step) && step > 0 && step <= 100000)
+        dev_step_ = step;
       dev_min_ = min;
       dev_max_ = max;
       break;
@@ -302,7 +305,7 @@ void MusicCastOutputBackend::send_volume_delta(int delta, int64_t now_ms) {
     set_error(error);
     return;
   }
-  volume_ = target_norm;
+  volume_ = device_to_norm(target_dev);
   last_sync_ms_ = monotonic_ms();
 }
 

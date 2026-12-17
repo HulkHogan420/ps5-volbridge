@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "outputs/homeassistant_output_backend.hpp"
 
+#include "json_util.hpp"
 #include "json_value.hpp"
 
 #include <cmath>
@@ -8,6 +9,25 @@
 #include <string>
 
 namespace ps5vol::host {
+
+namespace {
+
+bool valid_entity_id(const std::string &id) {
+  const size_t dot = id.find('.');
+  if (dot == std::string::npos || dot == 0 || dot + 1 >= id.size() ||
+      id.find('.', dot + 1) != std::string::npos)
+    return false;
+  if (id.size() > 128) return false;
+  for (const unsigned char c : id) {
+    if (c == '.') continue;
+    const bool ok =
+        (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+    if (!ok) return false;
+  }
+  return true;
+}
+
+} // namespace
 
 OutputCapabilities HomeAssistantOutputBackend::capabilities() const {
   OutputCapabilities caps;
@@ -42,6 +62,10 @@ bool HomeAssistantOutputBackend::fetch_status(int &volume_norm, int &mute,
   const std::string id = entity_id();
   if (id.empty()) {
     error = "Home Assistant entity_id option is not set";
+    return false;
+  }
+  if (!valid_entity_id(id)) {
+    error = "invalid Home Assistant entity_id";
     return false;
   }
   HttpResponse response;
@@ -81,11 +105,15 @@ bool HomeAssistantOutputBackend::write_volume(int target_norm,
     error = "Home Assistant entity_id option is not set";
     return false;
   }
+  if (!valid_entity_id(id)) {
+    error = "invalid Home Assistant entity_id";
+    return false;
+  }
   char ratio[16];
   std::snprintf(ratio, sizeof(ratio), "%.3f",
                 static_cast<double>(target_norm) / 100.0);
-  const std::string body =
-      "{\"entity_id\":\"" + id + "\",\"volume_level\":" + ratio + "}";
+  const std::string body = "{\"entity_id\":\"" + ps5vol::json_escape(id) +
+                           "\",\"volume_level\":" + ratio + "}";
   HttpResponse response;
   return ha_request("POST", "/api/services/media_player/volume_set", body,
                     response, error);
@@ -97,8 +125,12 @@ bool HomeAssistantOutputBackend::write_mute(int target, std::string &error) {
     error = "Home Assistant entity_id option is not set";
     return false;
   }
+  if (!valid_entity_id(id)) {
+    error = "invalid Home Assistant entity_id";
+    return false;
+  }
   const std::string body =
-      "{\"entity_id\":\"" + id +
+      "{\"entity_id\":\"" + ps5vol::json_escape(id) +
       "\",\"is_volume_muted\":" + (target ? "true" : "false") + "}";
   HttpResponse response;
   return ha_request("POST", "/api/services/media_player/volume_mute", body,

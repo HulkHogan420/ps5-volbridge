@@ -655,6 +655,26 @@ async function main() {
   assert.strictEqual(outputRow('custom:living-room-amp'), null);
   assert(el('output_msg').textContent.includes('Deleted custom output.'));
 
+  // Non-WiiM outputs use their own default/profile scheme; the legacy
+  // wiim_scheme value must not leave the status card stuck on "Applying".
+  state.config.output = 'musiccast';
+  state.config.wiim_ip = '192.168.1.52';
+  state.config.applied_wiim_ip = '192.168.1.52';
+  state.config.wiim_scheme = 'https';
+  state.config.applied_wiim_scheme = 'http';
+  state.config.synced = true;
+  state.intervalCallbacks[0]();
+  await flush();
+  assert(el('status').innerHTML.includes('Connected'));
+  assert(!el('status').innerHTML.includes('Applying new settings'));
+  state.config.output = 'wiim';
+  state.config.wiim_ip = '192.168.1.50';
+  state.config.applied_wiim_ip = '192.168.1.50';
+  state.config.wiim_scheme = 'https';
+  state.config.applied_wiim_scheme = 'https';
+  state.intervalCallbacks[0]();
+  await flush();
+
   // Built-in output setup: save credentials and pairing PIN flow.
   assert.strictEqual(el('output_setup').hidden, true);
   const vizioRow = outputRow('vizio');

@@ -36,6 +36,7 @@ private:
   bool secure_ = false;
   TcpSocket tcp_;
   TlsSocket tls_;
+  std::string pending_read_;
 };
 
 } // namespace ps5vol::host

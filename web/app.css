@@ -1,4 +1,5 @@
 :root { color-scheme: dark; --bg:#0f1217; --card:#171c24; --line:#2a3341; --text:#e8edf5; --muted:#95a3b8; --accent:#4f9cf9; --ok:#2ecc71; --warn:#f0b429; --bad:#ff6b6b; }
+[hidden] { display: none !important; }
 * { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
 main { max-width: 560px; margin: 0 auto; padding: 28px 16px 40px; }

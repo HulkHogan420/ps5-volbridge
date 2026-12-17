@@ -15,23 +15,27 @@ class PendingEvents {
 public:
   void clear() {
     count_ = 0;
-    since_ms_ = 0;
+    for (size_t i = 0; i < kPendingEventMax; ++i)
+      times_[i] = 0;
   }
   bool empty() const { return count_ == 0; }
 
   void push(char event, int64_t now_ms) {
-    if (count_ == 0) since_ms_ = now_ms;
     if (count_ == kPendingEventMax) {
       std::memmove(events_, events_ + 1, kPendingEventMax - 1);
+      std::memmove(times_, times_ + 1,
+                   (kPendingEventMax - 1) * sizeof(times_[0]));
       --count_;
     }
-    events_[count_++] = event;
+    events_[count_] = event;
+    times_[count_] = now_ms;
+    ++count_;
   }
 
   /* Copies the oldest event if one exists and is not stale. */
   bool front(int64_t now_ms, char *event) {
     if (count_ == 0) return false;
-    if (now_ms - since_ms_ > kPendingSendMaxAgeMs) {
+    if (now_ms - times_[0] > kPendingSendMaxAgeMs) {
       clear();
       return false;
     }
@@ -41,15 +45,18 @@ public:
 
   void pop_front() {
     if (count_ == 0) return;
-    if (count_ > 1) std::memmove(events_, events_ + 1, count_ - 1);
+    if (count_ > 1) {
+      std::memmove(events_, events_ + 1, count_ - 1);
+      std::memmove(times_, times_ + 1, (count_ - 1) * sizeof(times_[0]));
+    }
     --count_;
-    if (count_ == 0) since_ms_ = 0;
+    times_[count_] = 0;
   }
 
 private:
   char events_[kPendingEventMax] = {};
+  int64_t times_[kPendingEventMax] = {};
   size_t count_ = 0;
-  int64_t since_ms_ = 0;
 };
 
 class PendingRaw {

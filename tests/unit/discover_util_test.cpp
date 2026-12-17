@@ -84,6 +84,13 @@ int main() {
   assert(evaluate_http_response(
              "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", &body) ==
          HttpParseStatus::Invalid);
+  assert(evaluate_http_response(
+             "HTTP/1.1 200 OK\r\nTransfer-Encoding: notchunked\r\n\r\n",
+             &body) == HttpParseStatus::Invalid);
+  assert(
+      evaluate_http_response("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n"
+                             "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+                             &body) == HttpParseStatus::Invalid);
 
   assert(http_status_is_200("HTTP/1.1 200 OK\r\n"));
   assert(http_status_is_200("HTTP/1.0 200"));
@@ -100,6 +107,16 @@ int main() {
   assert(xml_decode("&unknown; &#0; &#x110000; &#xD800;") ==
          "&unknown; &#0; &#x110000; &#xD800;");
   assert(xml_decode("plain") == "plain");
+  assert(xml_decode("&&&&&&&&") == "&&&&&&&&");
+
+  assert(xml_attribute("<status note=\"a>b\" volume=\"50\" mute=\"1\"/>",
+                       "status", "volume") == "50");
+  assert(xml_attribute("<status note=\" volume='99'\" volume='50'/>", "status",
+                       "volume") == "50");
+  assert(xml_attribute("<status volume=\"50\"/>", "status", "mute").empty());
+  assert(xml_tag("<friendlyName xml:lang=\"a>b\">Room</friendlyName>",
+                 "friendlyName") == "Room");
+  assert(xml_tag("<x>a<x>b</x>c</x>", "x") == "a<x>b</x>c");
 
   const std::string xml =
       "<root><friendlyName xmlns=\"x\">Living &amp; Room</friendlyName>"

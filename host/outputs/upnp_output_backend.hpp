@@ -14,6 +14,9 @@ public:
   explicit UpnpRenderingOutputBackend(std::unique_ptr<HttpTransport> transport)
       : HttpOutputBase(std::move(transport), "upnp", "UPnP / DLNA Renderer") {}
 
+  bool configure(const OutputConfig &cfg) override;
+  void reset() override;
+
 protected:
   int default_port() const override { return 1400; }
   bool fetch_status(int &volume_norm, int &mute, std::string &error) override;

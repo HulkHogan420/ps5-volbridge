@@ -37,6 +37,17 @@ bool parse_xml_int(const std::string &text, int &out, int min_value,
 
 } // namespace
 
+bool UpnpRenderingOutputBackend::configure(const OutputConfig &cfg) {
+  const bool changed = HttpOutputBase::configure(cfg);
+  if (changed) control_url_.clear();
+  return changed;
+}
+
+void UpnpRenderingOutputBackend::reset() {
+  HttpOutputBase::reset();
+  control_url_.clear();
+}
+
 bool UpnpRenderingOutputBackend::discover_control_url(std::string &error) {
   std::vector<std::pair<std::string, int>> endpoints;
   if (config_.port > 0) {

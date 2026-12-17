@@ -56,10 +56,14 @@ std::string HttpOutputBase::base_url() const {
 bool HttpOutputBase::configure(const OutputConfig &cfg) {
   OutputConfig resolved = cfg;
   if (resolved.scheme.empty()) resolved.scheme = default_scheme();
-  if (resolved.port <= 0) resolved.port = default_port();
+  /* Keep config_.port == 0 when the caller did not request an explicit port
+     so fallback-port backends (Philips, UPnP) can still probe alternates. */
+  const int old_port = resolved_port();
+  const int new_port = resolved.port > 0 ? resolved.port : default_port();
   const bool endpoint_changed =
       !configured_ || config_.id != resolved.id || config_.ip != resolved.ip ||
-      config_.scheme != resolved.scheme || config_.port != resolved.port ||
+      config_.scheme != resolved.scheme || old_port != new_port ||
+      config_.base_path != resolved.base_path ||
       config_.options != resolved.options;
   config_ = std::move(resolved);
   configured_ = true;
@@ -179,16 +183,24 @@ void HttpOutputBase::volume_up(int64_t now_ms) {
         mute_ = mute ? 1 : 0;
         synced_ = true;
         last_sync_ms_ = monotonic_ms();
+      } else {
+        set_error(sync_error);
       }
     }
     const int step = config_.step > 0 ? config_.step : 1;
     std::string error;
+    if (mute_ == 1 && unmute_on_volume()) {
+      if (!write_mute(0, error)) {
+        set_error(error);
+        return;
+      }
+      mute_ = 0;
+    }
     if (!write_relative_volume(step, error)) {
       set_error(error);
       return;
     }
     if (volume_ >= 0) volume_ = std::min(100, volume_ + step);
-    if (mute_ == 1 && unmute_on_volume()) mute_ = 0;
     last_sync_ms_ = monotonic_ms();
     return;
   }
@@ -227,16 +239,24 @@ void HttpOutputBase::volume_down(int64_t now_ms) {
         mute_ = mute ? 1 : 0;
         synced_ = true;
         last_sync_ms_ = monotonic_ms();
+      } else {
+        set_error(sync_error);
       }
     }
     const int step = config_.step > 0 ? config_.step : 1;
     std::string error;
+    if (mute_ == 1 && unmute_on_volume()) {
+      if (!write_mute(0, error)) {
+        set_error(error);
+        return;
+      }
+      mute_ = 0;
+    }
     if (!write_relative_volume(-step, error)) {
       set_error(error);
       return;
     }
     if (volume_ >= 0) volume_ = std::max(0, volume_ - step);
-    if (mute_ == 1 && unmute_on_volume()) mute_ = 0;
     last_sync_ms_ = monotonic_ms();
     return;
   }

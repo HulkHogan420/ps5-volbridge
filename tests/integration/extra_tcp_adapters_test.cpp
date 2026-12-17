@@ -8,6 +8,7 @@
 #include "outputs/lg_output_backend.hpp"
 #include "outputs/onkyo_output_backend.hpp"
 #include "outputs/samsung_output_backend.hpp"
+#include "outputs/websocket_client.hpp"
 
 #include <sys/socket.h>
 #include <unistd.h>
@@ -71,9 +72,10 @@ std::string read_headers(int fd) {
   return out;
 }
 
-void ws_send_server(int fd, const std::string &text) {
+void ws_send_frame_server(int fd, bool fin, unsigned char opcode,
+                          const std::string &text) {
   std::string frame;
-  frame.push_back(static_cast<char>(0x81));
+  frame.push_back(static_cast<char>((fin ? 0x80 : 0x00) | (opcode & 0x0f)));
   if (text.size() <= 125) {
     frame.push_back(static_cast<char>(text.size()));
   } else {
@@ -83,6 +85,10 @@ void ws_send_server(int fd, const std::string &text) {
   }
   frame += text;
   send_all_fd(fd, frame.data(), frame.size());
+}
+
+void ws_send_server(int fd, const std::string &text) {
+  ws_send_frame_server(fd, true, 0x1, text);
 }
 
 bool ws_recv_client(int fd, std::string &text) {
@@ -369,6 +375,22 @@ void test_lg() {
   assert(lg.state().mute == 1);
 }
 
+void test_websocket_fragmented() {
+  MockTcpServer server([&](int fd) {
+    ws_handshake(fd);
+    ws_send_frame_server(fd, false, 0x1, "{\"ok\":");
+    ws_send_frame_server(fd, false, 0x9, "pi"); /* interleaved ping */
+    ws_send_frame_server(fd, true, 0x0, "true}");
+    usleep(50 * 1000);
+  });
+  WebSocketClient ws;
+  std::string error;
+  assert(ws.connect("127.0.0.1", server.port(), false, "/", 1000, error));
+  std::string text;
+  assert(ws.recv_text(text, 1000, error));
+  assert(text == "{\"ok\":true}");
+}
+
 void test_samsung() {
   struct State {
     std::mutex mu;
@@ -433,6 +455,7 @@ int main() {
   test_heos();
   test_onkyo();
   test_lg();
+  test_websocket_fragmented();
   test_samsung();
   printf("extra TCP/WebSocket adapters tests passed\n");
   return 0;

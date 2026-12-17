@@ -66,7 +66,11 @@ private:
   void send_volume_delta(int delta, int64_t now_ms);
   int device_to_norm(int dev) const;
   int norm_to_device(int norm) const;
+  int effective_port() const;
   std::string basic_path() const;
+  bool resolve_template_value(const TemplateContext &ctx,
+                              const std::string &name,
+                              std::string &value) const;
   void set_error(const std::string &message);
 
   OutputProfile profile_;

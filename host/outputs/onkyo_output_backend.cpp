@@ -71,7 +71,8 @@ bool OnkyoOutputBackend::send_message(const std::string &command,
     }
     const uint32_t header_size = read_be32(header + 4);
     const uint32_t data_size = read_be32(header + 8);
-    if (header_size < 16 || data_size == 0 || data_size > 4096) {
+    if (header_size < 16 || header_size > 4096 || data_size == 0 ||
+        data_size > 4096) {
       error = "invalid eISCP framing";
       return false;
     }

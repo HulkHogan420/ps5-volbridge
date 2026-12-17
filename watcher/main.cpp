@@ -76,7 +76,9 @@ GetDataFn g_get_data = nullptr;
 struct AuthIdGuard {
   pid_t pid;
   uintptr_t old_authid;
-  ~AuthIdGuard() { set_proc_authid(pid, old_authid); }
+  ~AuthIdGuard() {
+    if (old_authid != 0) set_proc_authid(pid, old_authid);
+  }
 };
 
 int64_t monotonic_ms() {
@@ -89,7 +91,12 @@ int open_loopback_sender(uint16_t port, sockaddr_in &addr) {
   const int fd = socket(AF_INET, SOCK_DGRAM, 0);
   if (fd < 0) return -1;
   const int flags = fcntl(fd, F_GETFL, 0);
-  if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+  if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+    const int err = errno;
+    close(fd);
+    errno = err;
+    return -1;
+  }
   std::memset(&addr, 0, sizeof(addr));
   addr.sin_family = AF_INET;
   addr.sin_port = htons(port);
@@ -219,7 +226,14 @@ bool init_raw_capture_control() {
   int fd = socket(AF_INET, SOCK_DGRAM, 0);
   if (fd >= 0) {
     const int flags = fcntl(fd, F_GETFL, 0);
-    if (flags >= 0) (void)fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+      const int err = errno;
+      close(fd);
+      fd = -1;
+      errno = err;
+    }
+  }
+  if (fd >= 0) {
     sockaddr_in addr{};
     addr.sin_family = AF_INET;
     addr.sin_port = htons(kRawControlPort);
@@ -431,7 +445,7 @@ void *config_watcher_thread(void *) {
 
 GamePadData GetData_hook(int device_index) {
   const GamePadData d = g_get_data(device_index);
-  if (device_index != 0 && (device_index < 0 || device_index >= 4)) return d;
+  if (device_index < 0 || device_index >= 4) return d;
 
   const uint64_t control_snapshot =
       g_controls_snapshot.load(std::memory_order_acquire);

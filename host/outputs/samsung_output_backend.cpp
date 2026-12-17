@@ -19,6 +19,25 @@ int64_t monotonic_ms() {
   return static_cast<int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
 }
 
+std::string url_query_escape(const std::string &in) {
+  static const char *kHex = "0123456789ABCDEF";
+  std::string out;
+  out.reserve(in.size() * 3);
+  for (const unsigned char c : in) {
+    const bool unreserved = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                            (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                            c == '.' || c == '~';
+    if (unreserved) {
+      out.push_back(static_cast<char>(c));
+    } else {
+      out.push_back('%');
+      out.push_back(kHex[c >> 4]);
+      out.push_back(kHex[c & 0x0f]);
+    }
+  }
+  return out;
+}
+
 } // namespace
 
 OutputCapabilities SamsungOutputBackend::capabilities() const {
@@ -93,9 +112,10 @@ OutputState SamsungOutputBackend::state() const {
 
 std::string
 SamsungOutputBackend::websocket_path(const std::string &token) const {
-  std::string path = "/api/v2/channels/samsung.remote.control?name=" +
-                     ps5vol::base64_encode("PS5 Volume Bridge");
-  if (!token.empty()) path += "&token=" + token;
+  std::string path =
+      "/api/v2/channels/samsung.remote.control?name=" +
+      url_query_escape(ps5vol::base64_encode("PS5 Volume Bridge"));
+  if (!token.empty()) path += "&token=" + url_query_escape(token);
   return path;
 }
 
@@ -159,6 +179,7 @@ bool SamsungOutputBackend::open() {
   if (!configured_ || config_.ip.empty()) return false;
   std::string error;
   if (!ensure_connected(error)) {
+    set_error(error);
     opened_ = false;
     return false;
   }
@@ -178,7 +199,12 @@ bool SamsungOutputBackend::send_key(const char *key, std::string &error) {
 
 bool SamsungOutputBackend::sync() {
   last_attempt_ms_ = monotonic_ms();
-  if (!ensure_connected(last_error_)) return false;
+  std::string error;
+  if (!ensure_connected(error)) {
+    set_error(error);
+    reset();
+    return false;
+  }
   const int64_t now = monotonic_ms();
   last_sync_ms_ = now;
   last_attempt_ms_ = now;
@@ -193,7 +219,7 @@ void SamsungOutputBackend::volume_up(int64_t now_ms) {
   for (int i = 0; i < count; ++i) {
     if (!send_key("KEY_VOLUMEUP", error)) {
       set_error(error);
-      ws_.close();
+      reset();
       return;
     }
   }
@@ -209,7 +235,7 @@ void SamsungOutputBackend::volume_down(int64_t now_ms) {
   for (int i = 0; i < count; ++i) {
     if (!send_key("KEY_VOLUMEDOWN", error)) {
       set_error(error);
-      ws_.close();
+      reset();
       return;
     }
   }
@@ -223,7 +249,7 @@ void SamsungOutputBackend::toggle_mute(int64_t now_ms) {
   std::string error;
   if (!send_key("KEY_MUTE", error)) {
     set_error(error);
-    ws_.close();
+    reset();
     return;
   }
   if (mute_ == 0)

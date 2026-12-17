@@ -8,16 +8,18 @@ namespace ps5vol::host {
 
 int BraviaOutputBackend::to_device(int norm) const {
   if (max_volume_ <= min_volume_) return min_volume_;
-  return min_volume_ + ((norm * (max_volume_ - min_volume_) + 50) / 100);
+  const long long range = static_cast<long long>(max_volume_) - min_volume_;
+  return min_volume_ +
+         static_cast<int>((static_cast<long long>(norm) * range + 50) / 100);
 }
 
 int BraviaOutputBackend::to_norm(int device) const {
   if (max_volume_ <= min_volume_) return 0;
-  const int range = max_volume_ - min_volume_;
-  int offset = device - min_volume_;
+  const long long range = static_cast<long long>(max_volume_) - min_volume_;
+  long long offset = static_cast<long long>(device) - min_volume_;
   if (offset < 0) offset = 0;
   if (offset > range) offset = range;
-  return (offset * 100 + range / 2) / range;
+  return static_cast<int>((offset * 100 + range / 2) / range);
 }
 
 bool BraviaOutputBackend::call(const char *method,
@@ -45,6 +47,8 @@ bool BraviaOutputBackend::call(const char *method,
     if (err->is_object()) {
       if (const json::Value *cv = err->find("code"))
         (void)json::to_int(*cv, code);
+    } else if (err->is_array() && !err->array.empty()) {
+      (void)json::to_int(err->array[0], code);
     }
     error = "Bravia error " + std::to_string(code);
     return false;
@@ -96,7 +100,14 @@ bool BraviaOutputBackend::fetch_status(int &volume_norm, int &mute,
     (void)json::to_int(*v, min_volume);
   if (const json::Value *v = chosen->find("maxVolume"))
     (void)json::to_int(*v, max_volume);
-  if (max_volume <= min_volume) max_volume = min_volume + 100;
+  if (max_volume <= min_volume) {
+    if (min_volume > 2147483647 - 100) {
+      min_volume = 0;
+      max_volume = 100;
+    } else {
+      max_volume = min_volume + 100;
+    }
+  }
   min_volume_ = min_volume;
   max_volume_ = max_volume;
   volume_norm = to_norm(volume);

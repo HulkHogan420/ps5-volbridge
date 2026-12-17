@@ -173,9 +173,17 @@ bool parse_headers(const json::Value &obj,
           std::string(context) + ": header '" + entry.first + "' is reserved";
       return false;
     }
-    if (!entry.second.is_string() || entry.second.string_value.size() > 256 ||
-        entry.second.string_value.find('\r') != std::string::npos ||
-        entry.second.string_value.find('\n') != std::string::npos) {
+    bool bad_header_value =
+        !entry.second.is_string() || entry.second.string_value.size() > 256;
+    if (!bad_header_value) {
+      for (const unsigned char c : entry.second.string_value) {
+        if ((c < 0x20 && c != '\t') || c == 0x7f) {
+          bad_header_value = true;
+          break;
+        }
+      }
+    }
+    if (bad_header_value) {
       error = std::string(context) + ": invalid header value";
       return false;
     }

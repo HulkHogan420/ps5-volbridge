@@ -23,6 +23,8 @@ int main() {
   assert(decode_raw_start_session(packet, sizeof(packet)) == 0x12345678u);
   assert(decode_raw_start_session(packet, 4) == 0);
   assert(decode_raw_start_session(nullptr, 5) == 0);
+  packet[0] = 'A';
+  assert(decode_raw_start_session(packet, sizeof(packet)) == 0);
 
   printf("raw capture util tests passed\n");
   return 0;

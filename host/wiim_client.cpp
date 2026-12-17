@@ -7,6 +7,8 @@
 
 #include <time.h>
 
+#include <cerrno>
+#include <climits>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -73,10 +75,21 @@ int parse_int_field(const char *json, const char *name, int fallback) {
   snprintf(key, sizeof(key), "\"%s\":\"", name);
   const char *p = strstr(json, key);
   if (!p) return fallback;
-  return atoi(p + strlen(key));
+  const char *start = p + strlen(key);
+  char *end = nullptr;
+  errno = 0;
+  const long value = strtol(start, &end, 10);
+  if (end == start || !end || *end != '"' || errno == ERANGE ||
+      value < INT_MIN || value > INT_MAX)
+    return fallback;
+  return static_cast<int>(value);
 }
 
 } // namespace
+
+WiimClient::~WiimClient() {
+  reset_http();
+}
 
 void WiimClient::set_last_error(const char *fmt, ...) {
   va_list ap;
@@ -99,6 +112,8 @@ bool WiimClient::set_config(const WiimConfig &cfg) {
     mute_ = -1;
     last_sync_ms_ = 0;
     last_attempt_ms_ = 0;
+    last_error_[0] = 0;
+    last_error_ms_ = 0;
   }
   return endpoint_changed;
 }
@@ -128,21 +143,27 @@ bool WiimClient::open() {
   if (!cfg_valid_) return false;
 
   Ps5HttpLock http_lock;
+  if (conn_ >= 0) return true;
   Ps5HttpInitError init_err;
   if (!ps5_http_ensure(http_ctx_, tmpl_, &init_err)) {
+    const char *stage = "HTTP init";
+    int rc = init_err.http_rc;
     if (init_err.http_rc != 0) {
       log_throttled(monotonic_ms(), "sceHttpInit rc=%d (0x%x)",
                     init_err.http_rc, (unsigned)init_err.http_rc);
     } else if (init_err.template_rc != 0) {
+      stage = "sceHttpCreateTemplate";
+      rc = init_err.template_rc;
       log_throttled(monotonic_ms(), "sceHttpCreateTemplate rc=%d (0x%x)",
                     init_err.template_rc, (unsigned)init_err.template_rc);
     } else {
-      const char *stage = init_err.net.stage == 0   ? "sceNetInit"
-                          : init_err.net.stage == 1 ? "sceNetPoolCreate"
-                                                    : "sceSslInit";
-      log_throttled(monotonic_ms(), "%s rc=%d (0x%x)", stage, init_err.net.rc,
-                    (unsigned)init_err.net.rc);
+      stage = init_err.net.stage == 0   ? "sceNetInit"
+              : init_err.net.stage == 1 ? "sceNetPoolCreate"
+                                        : "sceSslInit";
+      rc = init_err.net.rc;
+      log_throttled(monotonic_ms(), "%s rc=%d (0x%x)", stage, rc, (unsigned)rc);
     }
+    set_last_error("%s rc=%d (0x%x)", stage, rc, (unsigned)rc);
     tmpl_ = -1;
     http_ctx_ = -1;
     return false;
@@ -152,8 +173,11 @@ bool WiimClient::open() {
            "%s://%s/httpapi.asp?command=getPlayerStatus", cfg_.scheme.c_str(),
            cfg_.ip.c_str());
   if ((conn_ = sceHttpCreateConnectionWithURL(tmpl_, status_url, 0)) < 0) {
+    const int rc = conn_;
     log_throttled(monotonic_ms(), "sceHttpCreateConnectionWithURL rc=%d (0x%x)",
-                  conn_, (unsigned)conn_);
+                  rc, (unsigned)rc);
+    set_last_error("sceHttpCreateConnectionWithURL rc=%d (0x%x)", rc,
+                   (unsigned)rc);
     conn_ = -1;
     reset_http();
     return false;

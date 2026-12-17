@@ -288,7 +288,11 @@ def main() -> int:
         server.shutdown()
         server.server_close()
 
-    r = subprocess.run([str(INSTALL)], cwd=str(ROOT), capture_output=True, text=True)
+    env_without_host = {
+        k: v for k, v in os.environ.items() if k != "PS5_HOST"
+    }
+    r = subprocess.run([str(INSTALL)], cwd=str(ROOT), capture_output=True,
+                       text=True, env=env_without_host)
     assert r.returncode != 0
     assert "missing --host" in r.stderr
 

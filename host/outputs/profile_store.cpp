@@ -30,6 +30,12 @@ bool load_output_profile_file(const std::string &path, OutputProfile &out,
     error = "could not open profile";
     return false;
   }
+  struct stat st {};
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    error = "could not read profile";
+    return false;
+  }
   std::string text;
   char buf[1024];
   for (;;) {
@@ -59,6 +65,12 @@ bool read_output_profile_raw(const std::string &path, std::string &raw,
   const int fd = open(path.c_str(), O_RDONLY);
   if (fd < 0) {
     error = "could not open profile";
+    return false;
+  }
+  struct stat st {};
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    error = "could not read profile";
     return false;
   }
   char buf[1024];
@@ -142,10 +154,17 @@ bool save_output_profile(const std::string &dir, const std::string &raw_json,
   const bool had_old = find_output_profile_file(dir, profile.id, old_path);
   const std::string target = dir + "/" + profile.id + ".json";
   static std::atomic<unsigned> seq{0};
-  char tmp[640];
-  snprintf(tmp, sizeof(tmp), "%s/.%s.tmp.%d.%u", dir.c_str(),
-           profile.id.c_str(), static_cast<int>(getpid()), seq.fetch_add(1));
-  const int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  char tmp[640] = {};
+  int fd = -1;
+  for (int attempt = 0; attempt < 4 && fd < 0; ++attempt) {
+    snprintf(tmp, sizeof(tmp), "%s/.%s.tmp.%d.%u", dir.c_str(),
+             profile.id.c_str(), static_cast<int>(getpid()), seq.fetch_add(1));
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0 && errno != EEXIST) {
+      error = "could not create profile file";
+      return false;
+    }
+  }
   if (fd < 0) {
     error = "could not create profile file";
     return false;
@@ -169,7 +188,18 @@ bool save_output_profile(const std::string &dir, const std::string &raw_json,
     error = "could not write profile file";
     return false;
   }
-  if (had_old && old_path != target) unlink(old_path.c_str());
+  bool removed_old = true;
+  if (had_old && old_path != target)
+    removed_old = unlink(old_path.c_str()) == 0 || errno == ENOENT;
+  const int dir_fd = open(dir.c_str(), O_RDONLY);
+  if (dir_fd >= 0) {
+    (void)fsync(dir_fd);
+    close(dir_fd);
+  }
+  if (!removed_old) {
+    error = "could not remove old profile file";
+    return false;
+  }
   return true;
 }
 
@@ -184,6 +214,11 @@ bool delete_output_profile(const std::string &dir,
   if (unlink(path.c_str()) != 0) {
     error = "could not delete profile file";
     return false;
+  }
+  const int dir_fd = open(dir.c_str(), O_RDONLY);
+  if (dir_fd >= 0) {
+    (void)fsync(dir_fd);
+    close(dir_fd);
   }
   return true;
 }

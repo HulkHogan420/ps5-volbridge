@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "outputs/vizio_output_backend.hpp"
 
+#include "json_util.hpp"
 #include "json_value.hpp"
 
 #include <algorithm>
+#include <map>
 #include <mutex>
 #include <string>
 
@@ -11,13 +13,15 @@ namespace ps5vol::host {
 
 namespace {
 
-struct VizioPairingState {
-  std::mutex mu;
-  std::string ip;
+struct VizioPairingSession {
   std::string device_id;
   int pairing_req_token = 0;
   int challenge_type = 0;
-  bool pending = false;
+};
+
+struct VizioPairingState {
+  std::mutex mu;
+  std::map<std::string, VizioPairingSession> sessions;
 };
 
 VizioPairingState &pairing_state() {
@@ -92,24 +96,32 @@ bool VizioOutputBackend::fetch_status(int &volume_norm, int &mute,
   if (volume < 0) volume = 0;
   if (volume > 100) volume = 100;
   volume_norm = volume;
-  mute = 0;
   HttpResponse mute_response;
   std::string mute_error;
-  if (api_request("GET", "/menu_native/dynamic/tv_settings/audio/mute", "",
-                  mute_response, mute_error)) {
-    json::Value mute_root;
-    if (json::parse(mute_response.body, mute_root, nullptr) &&
-        mute_root.is_object()) {
-      const json::Value *mute_items = mute_root.find("ITEMS");
-      if (mute_items && mute_items->is_array() && !mute_items->array.empty() &&
-          mute_items->array[0].is_object()) {
-        if (const json::Value *v = mute_items->array[0].find("VALUE")) {
-          int mute_value = 0;
-          if (json::to_mute(*v, mute_value)) mute = mute_value;
-        }
-      }
-    }
+  if (!api_request("GET", "/menu_native/dynamic/tv_settings/audio/mute", "",
+                   mute_response, mute_error)) {
+    error = mute_error.empty() ? "could not query Vizio mute" : mute_error;
+    return false;
   }
+  json::Value mute_root;
+  std::string mute_parse_error;
+  if (!json::parse(mute_response.body, mute_root, &mute_parse_error) ||
+      !mute_root.is_object() || !api_ok(mute_root, error)) {
+    if (error.empty()) error = "invalid Vizio mute JSON";
+    return false;
+  }
+  const json::Value *mute_items = mute_root.find("ITEMS");
+  const json::Value *mute_value_v = nullptr;
+  if (mute_items && mute_items->is_array() && !mute_items->array.empty() &&
+      mute_items->array[0].is_object()) {
+    mute_value_v = mute_items->array[0].find("VALUE");
+  }
+  int mute_value = 0;
+  if (!mute_value_v || !json::to_mute(*mute_value_v, mute_value)) {
+    error = "could not parse Vizio mute";
+    return false;
+  }
+  mute = mute_value ? 1 : 0;
   return true;
 }
 
@@ -148,7 +160,9 @@ bool VizioOutputBackend::pair(const std::string &pin,
                               std::string &error) {
   auto &state = pairing_state();
   std::lock_guard<std::mutex> lock(state.mu);
+  const std::string ip = config_.ip;
   if (pin.empty()) {
+    state.sessions.erase(ip);
     HttpResponse response;
     const std::string body =
         "{\"DEVICE_ID\":\"ps5vol\",\"DEVICE_NAME\":\"PS5 Volume Bridge\"}";
@@ -173,23 +187,25 @@ bool VizioOutputBackend::pair(const std::string &pin,
       error = "Vizio pairing fields missing";
       return false;
     }
-    state.ip = config_.ip;
-    state.device_id = "ps5vol";
-    state.pairing_req_token = token;
-    state.challenge_type = challenge;
-    state.pending = true;
+    VizioPairingSession session;
+    session.device_id = "ps5vol";
+    session.pairing_req_token = token;
+    session.challenge_type = challenge;
+    state.sessions[ip] = std::move(session);
     error = "pairing started; enter the PIN shown on the TV";
     return false;
   }
-  if (!state.pending || state.ip != config_.ip) {
+  auto session_it = state.sessions.find(ip);
+  if (session_it == state.sessions.end()) {
     error = "start Vizio pairing first";
     return false;
   }
+  const VizioPairingSession session = session_it->second;
   const std::string body =
-      "{\"DEVICE_ID\":\"" + state.device_id +
-      "\",\"CHALLENGE_TYPE\":" + std::to_string(state.challenge_type) +
-      ",\"RESPONSE_VALUE\":\"" + pin +
-      "\",\"PAIRING_REQ_TOKEN\":" + std::to_string(state.pairing_req_token) +
+      "{\"DEVICE_ID\":\"" + ps5vol::json_escape(session.device_id) +
+      "\",\"CHALLENGE_TYPE\":" + std::to_string(session.challenge_type) +
+      ",\"RESPONSE_VALUE\":\"" + ps5vol::json_escape(pin) +
+      "\",\"PAIRING_REQ_TOKEN\":" + std::to_string(session.pairing_req_token) +
       "}";
   HttpResponse response;
   if (!api_request("PUT", "/pairing/pair", body, response, error)) return false;
@@ -208,7 +224,7 @@ bool VizioOutputBackend::pair(const std::string &pin,
     return false;
   }
   credentials["auth_token"] = token->string_value;
-  state.pending = false;
+  state.sessions.erase(ip);
   return true;
 }
 

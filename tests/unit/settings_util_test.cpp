@@ -71,6 +71,13 @@ int main() {
       "Host: 192.168.1.50:8085\r\nHost: evil.example\r\n\r\n";
   assert(header_count(dup.data(), dup.size(), "Host") == 2);
   assert(!same_origin_post(dup.data(), dup.size()));
+  const std::string no_final_crlf = "Host: x";
+  assert(header_value(no_final_crlf.data(), no_final_crlf.size(), "Host", v) &&
+         v == "x");
+  assert(header_count(no_final_crlf.data(), no_final_crlf.size(), "Host") == 1);
+  const std::string empty_final = "Host:";
+  assert(header_value(empty_final.data(), empty_final.size(), "Host", v) &&
+         v.empty());
 
   size_t len = 0;
   assert(parse_content_length("0", &len) && len == 0);

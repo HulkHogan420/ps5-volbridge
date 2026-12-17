@@ -53,7 +53,7 @@ inline bool constant_time_equal(const std::string &a, const std::string &b) {
 }
 
 /* IPv4 unicast addresses acceptable as a LAN target: rejects 0/8, loopback,
- * link-local, multicast and reserved/broadcast ranges. */
+ * link-local, and multicast/broadcast-class (>=224/8) ranges. */
 inline bool valid_unicast_ipv4(const std::string &text) {
   if (text.find('\0') != std::string::npos) return false;
   in_addr addr{};
@@ -143,7 +143,8 @@ inline bool header_value(const char *headers, size_t len, const char *name,
   size_t pos = 0;
   while (pos < len) {
     size_t eol = pos;
-    while (eol + 1 < len && !(headers[eol] == '\r' && headers[eol + 1] == '\n'))
+    while (eol < len &&
+           !(eol + 1 < len && headers[eol] == '\r' && headers[eol + 1] == '\n'))
       ++eol;
     const size_t line_len = eol - pos;
     if (line_len > name_len &&
@@ -158,7 +159,7 @@ inline bool header_value(const char *headers, size_t len, const char *name,
       out.assign(headers + a, b - a);
       return true;
     }
-    pos = eol + 2;
+    pos = (eol + 1 < len) ? eol + 2 : len;
   }
   return false;
 }
@@ -169,14 +170,15 @@ inline int header_count(const char *headers, size_t len, const char *name) {
   size_t pos = 0;
   while (pos < len) {
     size_t eol = pos;
-    while (eol + 1 < len && !(headers[eol] == '\r' && headers[eol + 1] == '\n'))
+    while (eol < len &&
+           !(eol + 1 < len && headers[eol] == '\r' && headers[eol + 1] == '\n'))
       ++eol;
     const size_t line_len = eol - pos;
     if (line_len > name_len &&
         strncasecmp(headers + pos, name, name_len) == 0 &&
         headers[pos + name_len] == ':')
       ++count;
-    pos = eol + 2;
+    pos = (eol + 1 < len) ? eol + 2 : len;
   }
   return count;
 }
@@ -242,8 +244,10 @@ inline bool same_origin_post(const char *headers, size_t len) {
   if (!has_host || !host_allowed(host)) return false;
   std::string source;
   if (has_origin) {
+    if (lower_ascii(origin).rfind("http://", 0) != 0) return false;
     source = origin;
   } else {
+    if (lower_ascii(referer).rfind("http://", 0) != 0) return false;
     const size_t scheme = referer.find("://");
     if (scheme == std::string::npos) return false;
     const size_t start = scheme + 3;

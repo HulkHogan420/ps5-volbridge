@@ -13,6 +13,8 @@ class HeosOutputBackend final : public TcpOutputBase {
 public:
   HeosOutputBackend() : TcpOutputBase("heos", "HEOS (Denon / Marantz)", 1255) {}
 
+  bool configure(const OutputConfig &cfg) override;
+
 protected:
   bool setup_connection(std::string &error) override;
   bool fetch_status(int &volume_norm, int &mute, std::string &error) override;

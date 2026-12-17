@@ -151,18 +151,25 @@ public:
   bool send(const CastMessage &message, int timeout_ms,
             std::string &error) override {
     const std::string frame = cast_encode_message(message);
-    return socket_.write_all(frame.data(), frame.size(), timeout_ms, error);
+    if (!socket_.write_all(frame.data(), frame.size(), timeout_ms, error)) {
+      socket_.close();
+      return false;
+    }
+    return true;
   }
   bool receive(CastMessage &message, int timeout_ms,
                std::string &error) override {
     unsigned char header[4] = {};
-    if (!socket_.read_exact(header, sizeof(header), timeout_ms, error))
+    if (!socket_.read_exact(header, sizeof(header), timeout_ms, error)) {
+      socket_.close();
       return false;
+    }
     const uint32_t size = (static_cast<uint32_t>(header[0]) << 24) |
                           (static_cast<uint32_t>(header[1]) << 16) |
                           (static_cast<uint32_t>(header[2]) << 8) | header[3];
     if (size > 65536) {
       error = "Cast message too large";
+      socket_.close();
       return false;
     }
     std::string out(4, '\0');
@@ -172,9 +179,16 @@ public:
     out[3] = header[3];
     const size_t old = out.size();
     out.resize(old + size);
-    if (size > 0 && !socket_.read_exact(&out[old], size, timeout_ms, error))
+    if (size > 0 && !socket_.read_exact(&out[old], size, timeout_ms, error)) {
+      socket_.close();
       return false;
-    return cast_decode_message(out, message);
+    }
+    if (!cast_decode_message(out, message)) {
+      error = "invalid Cast message";
+      socket_.close();
+      return false;
+    }
+    return true;
   }
 
 private:

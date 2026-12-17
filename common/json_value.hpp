@@ -2,6 +2,8 @@
 /* Small strict JSON DOM parser shared by output profiles and host tests. */
 #pragma once
 
+#include <cerrno>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -142,9 +144,11 @@ private:
     }
     const std::string number_text(text_.substr(start, pos_ - start));
     char *end = nullptr;
+    const double parsed = std::strtod(number_text.c_str(), &end);
+    if (!end || *end != '\0' || !std::isfinite(parsed))
+      return set_error("invalid number");
     out.type = Value::Type::Number;
-    out.number = std::strtod(number_text.c_str(), &end);
-    if (!end || *end != '\0') return set_error("invalid number");
+    out.number = parsed;
     return true;
   }
   static void append_utf8(unsigned long cp, std::string &out) {
@@ -294,6 +298,7 @@ inline const Value *get_path(const Value &root, std::string_view path) {
   if (path[0] == '$') {
     path.remove_prefix(1);
     if (!path.empty() && path[0] == '.') path.remove_prefix(1);
+    if (path.empty()) return &root;
   }
   const Value *cur = &root;
   size_t pos = 0;
@@ -337,7 +342,8 @@ inline void trim_copy(std::string_view in, std::string_view &out) {
 inline bool to_int(const Value &value, int &out) {
   if (value.is_number()) {
     const double n = value.number;
-    if (n < -2147483648.0 || n > 2147483647.0) return false;
+    if (!std::isfinite(n) || n < -2147483648.0 || n > 2147483647.0)
+      return false;
     const long long iv = static_cast<long long>(n);
     if (static_cast<double>(iv) != n) return false;
     out = static_cast<int>(iv);
@@ -369,6 +375,7 @@ inline bool to_int(const Value &value, int &out) {
 
 inline bool to_double(const Value &value, double &out) {
   if (value.is_number()) {
+    if (!std::isfinite(value.number)) return false;
     out = value.number;
     return true;
   }
@@ -379,7 +386,7 @@ inline bool to_double(const Value &value, double &out) {
   std::string clean(text);
   char *end = nullptr;
   const double v = std::strtod(clean.c_str(), &end);
-  if (!end || *end != '\0') return false;
+  if (!end || *end != '\0' || !std::isfinite(v)) return false;
   out = v;
   return true;
 }
@@ -423,44 +430,49 @@ inline void append_json_string(const std::string &in, std::string &out) {
   out.push_back('"');
 }
 
-inline std::string stringify(const Value &value) {
+inline void append_stringify(const Value &value, std::string &out) {
   switch (value.type) {
   case Value::Type::Null:
-    return "null";
+    out += "null";
+    return;
   case Value::Type::Bool:
-    return value.bool_value ? "true" : "false";
+    out += value.bool_value ? "true" : "false";
+    return;
   case Value::Type::Number: {
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%.17g", value.number);
-    return buf;
+    out += buf;
+    return;
   }
-  case Value::Type::String: {
-    std::string out;
+  case Value::Type::String:
     append_json_string(value.string_value, out);
-    return out;
-  }
-  case Value::Type::Array: {
-    std::string out = "[";
+    return;
+  case Value::Type::Array:
+    out.push_back('[');
     for (size_t i = 0; i < value.array.size(); ++i) {
-      if (i) out += ",";
-      out += stringify(value.array[i]);
+      if (i) out.push_back(',');
+      append_stringify(value.array[i], out);
     }
-    out += "]";
-    return out;
-  }
-  case Value::Type::Object: {
-    std::string out = "{";
+    out.push_back(']');
+    return;
+  case Value::Type::Object:
+    out.push_back('{');
     for (size_t i = 0; i < value.object.size(); ++i) {
-      if (i) out += ",";
+      if (i) out.push_back(',');
       append_json_string(value.object[i].first, out);
-      out += ":";
-      out += stringify(value.object[i].second);
+      out.push_back(':');
+      append_stringify(value.object[i].second, out);
     }
-    out += "}";
-    return out;
+    out.push_back('}');
+    return;
   }
-  }
-  return "null";
+  out += "null";
+}
+
+inline std::string stringify(const Value &value) {
+  std::string out;
+  append_stringify(value, out);
+  return out;
 }
 
 inline bool to_mute(const Value &value, int &out) {

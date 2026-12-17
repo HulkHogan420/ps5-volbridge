@@ -35,7 +35,7 @@ inline void encode_raw_start_packet(char out[5], uint32_t session) {
 }
 
 inline uint32_t decode_raw_start_session(const char *data, size_t len) {
-  if (!data || len < 5) return 0;
+  if (!data || len < 5 || data[0] != loopback::kControlStart) return 0;
   const auto *bytes = reinterpret_cast<const unsigned char *>(data);
   return static_cast<uint32_t>(bytes[1]) |
          (static_cast<uint32_t>(bytes[2]) << 8) |

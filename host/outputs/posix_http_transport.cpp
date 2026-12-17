@@ -62,7 +62,8 @@ int wait_socket(int fd, short events, int64_t deadline) {
     pfd.events = events;
     const int rc = poll(&pfd, 1, left > 1000 ? 1000 : static_cast<int>(left));
     if (rc < 0 && errno == EINTR) continue;
-    if (rc <= 0) return 0;
+    if (rc < 0) return 0;
+    if (rc == 0) continue;
     return pfd.revents;
   }
 }

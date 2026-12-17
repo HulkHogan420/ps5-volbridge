@@ -131,6 +131,15 @@ bool LgWebosOutputBackend::register_client(std::string &error) {
     if (!id_v || !id_v->is_string() || id_v->string_value != id) continue;
     if (!type || !type->is_string() || type->string_value != "response")
       continue;
+    const json::Value *payload = root.find("payload");
+    if (payload && payload->is_object()) {
+      const json::Value *rv = payload->find("returnValue");
+      int ok = 1;
+      if (rv && json::to_mute(*rv, ok) && !ok) {
+        error = "LG registration failed";
+        return false;
+      }
+    }
     return true;
   }
   error = "LG register response timed out";
@@ -151,6 +160,7 @@ bool LgWebosOutputBackend::open() {
   if (!configured_ || config_.ip.empty()) return false;
   std::string error;
   if (!ensure_connected(error)) {
+    set_error(error);
     ws_.close();
     opened_ = false;
     return false;
@@ -181,6 +191,15 @@ bool LgWebosOutputBackend::request(const char *uri,
     if (id_v && id_v->is_string() && id_v->string_value != id) continue;
     const json::Value *type = root.find("type");
     if (type && type->is_string() && type->string_value == "response") {
+      const json::Value *payload = root.find("payload");
+      if (payload && payload->is_object()) {
+        const json::Value *rv = payload->find("returnValue");
+        int ok = 1;
+        if (rv && json::to_mute(*rv, ok) && !ok) {
+          error = "LG request failed";
+          return false;
+        }
+      }
       response = std::move(root);
       return true;
     }
@@ -213,11 +232,16 @@ bool LgWebosOutputBackend::fetch_status(int &volume_norm, int &mute,
 
 bool LgWebosOutputBackend::sync() {
   last_attempt_ms_ = monotonic_ms();
-  if (!ensure_connected(last_error_)) return false;
   int norm = -1, mute = -1;
   std::string error;
+  if (!ensure_connected(error)) {
+    set_error(error);
+    reset();
+    return false;
+  }
   if (!fetch_status(norm, mute, error)) {
     set_error(error);
+    reset();
     return false;
   }
   const int64_t now = monotonic_ms();
@@ -247,18 +271,24 @@ void LgWebosOutputBackend::volume_up(int64_t now_ms) {
   if (!synced_ || now_ms - last_sync_ms_ > kSyncMaxAgeMs) {
     if (!sync()) return;
   }
-  const int target = std::max(0, std::min(100, volume_ + config_.step));
-  if (target == volume_) return;
+  const int step = config_.step > 0 ? config_.step : 1;
+  const int target = std::max(0, std::min(100, volume_ + step));
   std::string error;
   if (mute_ == 1) {
     if (!write_mute(0, error)) {
       set_error(error);
+      reset();
       return;
     }
     mute_ = 0;
   }
+  if (target == volume_) {
+    last_sync_ms_ = monotonic_ms();
+    return;
+  }
   if (!write_volume(target, error)) {
     set_error(error);
+    reset();
     return;
   }
   volume_ = target;
@@ -269,18 +299,24 @@ void LgWebosOutputBackend::volume_down(int64_t now_ms) {
   if (!synced_ || now_ms - last_sync_ms_ > kSyncMaxAgeMs) {
     if (!sync()) return;
   }
-  const int target = std::max(0, std::min(100, volume_ - config_.step));
-  if (target == volume_) return;
+  const int step = config_.step > 0 ? config_.step : 1;
+  const int target = std::max(0, std::min(100, volume_ - step));
   std::string error;
   if (mute_ == 1) {
     if (!write_mute(0, error)) {
       set_error(error);
+      reset();
       return;
     }
     mute_ = 0;
   }
+  if (target == volume_) {
+    last_sync_ms_ = monotonic_ms();
+    return;
+  }
   if (!write_volume(target, error)) {
     set_error(error);
+    reset();
     return;
   }
   volume_ = target;
@@ -295,6 +331,7 @@ void LgWebosOutputBackend::toggle_mute(int64_t now_ms) {
   std::string error;
   if (!write_mute(target, error)) {
     set_error(error);
+    reset();
     return;
   }
   mute_ = target;

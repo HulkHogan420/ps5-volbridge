@@ -17,6 +17,7 @@
 #include <cstring>
 #include <fcntl.h>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace ps5vol::web {
@@ -71,6 +72,11 @@ inline ConfigReadStatus read_config_file(const std::string &path,
   if (fd < 0)
     return errno == ENOENT ? ConfigReadStatus::Missing
                            : ConfigReadStatus::Error;
+  struct stat st {};
+  if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    close(fd);
+    return ConfigReadStatus::Error;
+  }
   char buf[1024];
   for (;;) {
     const ssize_t n = read(fd, buf, sizeof(buf));
@@ -240,6 +246,8 @@ inline std::string render_config(const std::string &existing,
           seen_any_pin = true;
           if (!v.settings_pin_hash.empty())
             out += "settings_pin_hash=" + v.settings_pin_hash + "\n";
+          else if (!v.settings_pin.empty())
+            out += "settings_pin=" + v.settings_pin + "\n";
           continue;
         }
         bool *already = nullptr;
@@ -278,6 +286,8 @@ inline std::string render_config(const std::string &existing,
   if (!have_axis) out += "control_axis=" + v.control_axis + "\n";
   if (!seen_any_pin && !v.settings_pin_hash.empty())
     out += "settings_pin_hash=" + v.settings_pin_hash + "\n";
+  else if (!seen_any_pin && !v.settings_pin.empty())
+    out += "settings_pin=" + v.settings_pin + "\n";
 
   return out;
 }

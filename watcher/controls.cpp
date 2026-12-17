@@ -36,8 +36,9 @@ ps5vol::Controls ControlsCache::load() {
   }
 
   std::string text;
-  if (ps5vol::web::read_config_file(path_, text) ==
-      ps5vol::web::ConfigReadStatus::Ok) {
+  const ps5vol::web::ConfigReadStatus status =
+      ps5vol::web::read_config_file(path_, text);
+  if (status == ps5vol::web::ConfigReadStatus::Ok) {
     const ps5vol::web::ConfigValues values =
         ps5vol::web::parse_config_text(text);
     uint32_t mask = 0;
@@ -49,6 +50,10 @@ ps5vol::Controls ControlsCache::load() {
       loaded.axis = ps5vol::Axis::Dpad;
     else
       loaded.axis = ps5vol::Axis::RightY;
+  } else if ((status == ps5vol::web::ConfigReadStatus::Error ||
+              status == ps5vol::web::ConfigReadStatus::TooLarge) &&
+             valid_) {
+    loaded = controls_;
   }
   valid_ = true;
   have_stat_ = have_stat;

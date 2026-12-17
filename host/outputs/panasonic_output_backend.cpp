@@ -54,13 +54,15 @@ bool PanasonicOutputBackend::fetch_status(int &volume_norm, int &mute,
   }
   if (!soap("GetMute", params, "GetMute", body, error)) return false;
   const std::string muted = ps5vol::discover::xml_tag(body, "CurrentMute");
-  const long mute_value = std::strtol(muted.c_str(), nullptr, 10);
-  if (muted.empty()) {
+  char *muted_end = nullptr;
+  const long mute_value = std::strtol(muted.c_str(), &muted_end, 10);
+  if (muted.empty() || !muted_end || *muted_end != '\0' ||
+      (mute_value != 0 && mute_value != 1)) {
     error = "could not parse Panasonic mute";
     return false;
   }
   volume_norm = static_cast<int>(volume);
-  mute = mute_value != 0 ? 1 : 0;
+  mute = static_cast<int>(mute_value);
   return true;
 }
 

@@ -100,11 +100,16 @@
   var outputs = [];
   var outputsLoaded = false;
   var outputsLoadInFlight = false;
+  var outputsLoadPending = false;
+  var lastOutputListSig = '';
   var desiredOutput = 'wiim';
   var editingOutputId = '';
+  var editorLoadSeq = 0;
   var outputOpInFlight = false;
   var setupOutputId = '';
   var setupFieldInputs = [];
+  var unlocking = false;
+  var unlockSeq = 0;
   var LEARN_HINT = 'Click the button, then press any controller button or chord (up to 4) and release to bind it.';
 
   function apiFetch(url, opts) {
@@ -201,14 +206,26 @@
 
   function apiJsonError(r) {
     return r.json().catch(function () { return {}; }).then(function (j) {
+      if (!j || typeof j !== 'object') j = {};
       throw new Error(j.error || ('HTTP ' + r.status));
     });
   }
 
   function apiOkJson(r) {
     return r.json().catch(function () { return { ok: false, error: 'HTTP ' + r.status }; }).then(function (j) {
+      if (!j || typeof j !== 'object') j = {};
       if (!r.ok || !j.ok) throw new Error(j.error || ('HTTP ' + r.status));
       return j;
+    });
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+      if (c === '&') return '&amp;';
+      if (c === '<') return '&lt;';
+      if (c === '>') return '&gt;';
+      if (c === '"') return '&quot;';
+      return '&#39;';
     });
   }
 
@@ -236,8 +253,10 @@
       j.applied_wiim_scheme === 'http' ? 'http' :
       (j.applied_wiim_scheme === 'https' ? 'https' : savedScheme);
     var configured = !!(savedIp && savedIp.length);
+    var schemeApplies = !j.output || j.output === 'wiim';
     var applying = configured &&
-      (appliedIp !== savedIp || appliedScheme !== savedScheme);
+      (appliedIp !== savedIp ||
+       (schemeApplies && appliedScheme !== savedScheme));
     var ok = !!(j.synced && configured && !applying);
     var clsName = 'card status ' + (ok ? 'ok' : (configured ? 'warn' : 'off'));
     if (statusEl.className !== clsName) statusEl.className = clsName;
@@ -248,12 +267,12 @@
     }
     if (applying) {
       resetStatusCache();
-      setHtml(statusEl, '<strong>Applying new settings...</strong><br><span>Waiting for ' + savedIp + ' to connect.</span>');
+      setHtml(statusEl, '<strong>Applying new settings...</strong><br><span>Waiting for ' + escapeHtml(savedIp) + ' to connect.</span>');
       return;
     }
     if (!ok) {
       resetStatusCache();
-      setHtml(statusEl, '<strong>Not reachable yet</strong><br><span>Trying ' + appliedIp + '. Check the IP, network and that the device is powered on.</span>');
+      setHtml(statusEl, '<strong>Not reachable yet</strong><br><span>Trying ' + escapeHtml(appliedIp) + '. Check the IP, network and that the device is powered on.</span>');
       return;
     }
     var age = (typeof j.age_ms === 'number' && j.age_ms >= 0) ? Math.round(j.age_ms / 1000) : '?';
@@ -265,7 +284,7 @@
     if (statusKey !== lastStatusKey) {
       lastStatusKey = statusKey;
       lastStatusAge = String(age);
-      setHtml(statusEl, '<strong>Connected</strong> to ' + savedIp +
+      setHtml(statusEl, '<strong>Connected</strong> to ' + escapeHtml(savedIp) +
         '<br><span>' + volumeText + muteText + ' &middot; synced <span id="sync_age">' + age + 's</span> ago</span>');
       statusAgeEl = document.getElementById('sync_age');
     } else if (String(age) !== lastStatusAge) {
@@ -295,32 +314,42 @@
   }
 
   function unlockSettings() {
+    if (unlocking) return;
     var pin = pinInput.value;
     if (!pin) {
       pinMsg.textContent = 'Enter the PIN.';
       return;
     }
+    unlocking = true;
+    var seq = ++unlockSeq;
     pinBtn.disabled = true;
+    pinInput.disabled = true;
     pinMsg.textContent = '';
     var previous = sessionPin;
     sessionPin = pin;
     ++stateEpoch;
     apiFetch('/api/config', { cache: 'no-store' }).then(function (r) {
+      if (seq !== unlockSeq) return null;
       if (!r.ok) {
         if (r.status === 401) throw new Error('Incorrect PIN.');
         return apiJsonError(r);
       }
       return r.json();
-    }).then(function () {
+    }).then(function (j) {
+      if (seq !== unlockSeq || !j) return;
       pinInput.value = '';
       pinMsg.textContent = '';
       showPinGate(false);
       load(true);
     }).catch(function (e) {
+      if (seq !== unlockSeq) return;
       sessionPin = previous;
       pinMsg.textContent = e.message;
     }).finally(function () {
+      if (seq !== unlockSeq) return;
+      unlocking = false;
       pinBtn.disabled = false;
+      pinInput.disabled = false;
     });
   }
 
@@ -389,9 +418,21 @@
 
   function renderOutputList() {
     if (!outputsListEl) return;
-    outputsListEl.textContent = '';
     var activeId = (!dirty && desiredOutput) ? desiredOutput
       : (outputSelect.value || desiredOutput || 'wiim');
+    var sig = activeId + '|';
+    for (var s = 0; s < outputs.length; s++) {
+      var so = outputs[s];
+      sig += (so.id || '') + '\x1f' + (so.name || '') + '\x1f' +
+        (so.builtin ? '1' : '0') + '\x1f' +
+        (so.supports_pairing ? '1' : '0') + '\x1f' +
+        (Array.isArray(so.credential_keys) ? so.credential_keys.join(',') : '') +
+        '\x1f' +
+        (Array.isArray(so.auth_set) ? so.auth_set.join(',') : '') + '\x1e';
+    }
+    if (sig === lastOutputListSig) return;
+    lastOutputListSig = sig;
+    outputsListEl.textContent = '';
     for (var i = 0; i < outputs.length; i++) {
       (function (o) {
         var row = document.createElement('div');
@@ -437,7 +478,10 @@
   }
 
   function loadOutputs(force) {
-    if (outputsLoadInFlight) return;
+    if (outputsLoadInFlight) {
+      if (force) outputsLoadPending = true;
+      return;
+    }
     if (outputsLoaded && !force) return;
     outputsLoadInFlight = true;
     apiFetch('/api/outputs', { cache: 'no-store' }).then(function (r) {
@@ -455,12 +499,25 @@
       if (pinCard.hidden) setOutputMsg('Could not load outputs: ' + e.message, 'bad');
     }).finally(function () {
       outputsLoadInFlight = false;
+      if (outputsLoadPending) {
+        outputsLoadPending = false;
+        loadOutputs(true);
+      }
     });
   }
 
   function profileNeedsRaw(p) {
     if (!p || typeof p !== 'object') return true;
+    if (p.description) return true;
     var st = p.status || {};
+    var volume = p.volume || {};
+    if (volume.mode && volume.mode !== 'absolute') return true;
+    var volParser = st.volume || {};
+    var muteParser = st.mute || {};
+    if (volParser.scale !== undefined || muteParser.scale !== undefined)
+      return true;
+    if (st.mute && ((st.mute.type || '') !== (volParser.type || '')))
+      return true;
     if (st.method && st.method !== 'GET') return true;
     if (st.headers || st.body) return true;
     var cmds = p.commands || {};
@@ -477,13 +534,17 @@
       if (step.headers) return true;
     }
     if (cmds.mute_toggle) return true;
+    var up = cmds.volume_up && cmds.volume_up[0];
+    var down = cmds.volume_down && cmds.volume_down[0];
+    var baseMethod = (up && up.method) || 'GET';
     if (cmds.mute_on && cmds.mute_off) {
       var mon = cmds.mute_on[0] || {};
       var moff = cmds.mute_off[0] || {};
       if ((mon.method || 'GET') !== (moff.method || 'GET')) return true;
+      if ((mon.method || 'GET') !== baseMethod ||
+          (moff.method || 'GET') !== baseMethod)
+        return true;
     }
-    var up = cmds.volume_up && cmds.volume_up[0];
-    var down = cmds.volume_down && cmds.volume_down[0];
     if (up && down) {
       if ((up.method || 'GET') !== (down.method || 'GET') ||
           (up.path || '') !== (down.path || '') ||
@@ -522,8 +583,9 @@
       ? (muteParser.pattern || '') : (muteParser.path || '');
     var cmds = p.commands || {};
     var up = firstCommandStep(cmds, 'volume_up');
-    outputCommandMethodEl.value = up.method === 'GET' || up.method === 'PUT'
-      ? up.method : 'POST';
+    var upMethod = up.method || 'GET';
+    outputCommandMethodEl.value = upMethod === 'GET' || upMethod === 'PUT'
+      ? upMethod : 'POST';
     outputVolumePathEl.value = up.path || '';
     outputVolumeBodyEl.value = up.body || '';
     var mon = firstCommandStep(cmds, 'mute_on');
@@ -539,13 +601,15 @@
     outputJsonEl.value = raw || JSON.stringify(p, null, 2);
     outputUseRawEl.checked = profileNeedsRaw(p);
     outputAdvancedEl.open = outputUseRawEl.checked;
-    outputOpInFlight = false;
     outputEditor.hidden = false;
     outputTestBtn.disabled = false;
     outputSaveBtn.disabled = false;
   }
 
   function openNewOutputEditor() {
+    if (outputOpInFlight) return;
+    ++editorLoadSeq;
+    closeOutputSetup();
     editingOutputId = '';
     outputIdEl.disabled = false;
     outputEditorTitle.textContent = 'New custom HTTP output';
@@ -575,10 +639,14 @@
   }
 
   function openOutputEditorFor(id) {
+    if (outputOpInFlight) return;
+    var seq = ++editorLoadSeq;
+    closeOutputSetup();
     apiFetch('/api/outputs/' + encodeURIComponent(id), { cache: 'no-store' }).then(function (r) {
       if (!r.ok) return apiJsonError(r);
       return r.json();
     }).then(function (j) {
+      if (seq !== editorLoadSeq) return;
       if (!j || typeof j.raw !== 'string') {
         setOutputMsg('Could not read profile JSON.', 'bad');
         return;
@@ -596,11 +664,13 @@
       populateOutputForm(p, j.raw);
       setOutputMsg('');
     }).catch(function (e) {
+      if (seq !== editorLoadSeq) return;
       setOutputMsg('Could not load profile: ' + e.message, 'bad');
     });
   }
 
   function closeOutputEditor() {
+    ++editorLoadSeq;
     editingOutputId = '';
     outputIdEl.disabled = false;
     outputEditor.hidden = true;
@@ -825,6 +895,8 @@
   }
 
   function openOutputSetup(o) {
+    if (outputOpInFlight) return;
+    closeOutputEditor();
     setupOutputId = o.id || '';
     setupFieldInputs = [];
     outputSetupFields.textContent = '';
@@ -853,7 +925,6 @@
     outputPairPinEl.placeholder = o.id === 'vizio'
       ? 'Click Pair, then enter the TV PIN'
       : 'Usually not needed; accept on the TV';
-    outputEditor.hidden = true;
     setSetupMsg('');
     outputSetup.hidden = false;
   }
@@ -867,10 +938,12 @@
 
   function saveOutputSetup() {
     if (!setupOutputId || outputOpInFlight) return;
+    var id = setupOutputId;
+    var inputs = setupFieldInputs.slice();
     var payload = {};
     var count = 0;
-    for (var i = 0; i < setupFieldInputs.length; i++) {
-      var item = setupFieldInputs[i];
+    for (var i = 0; i < inputs.length; i++) {
+      var item = inputs[i];
       if (item.el.value !== '') {
         payload[item.key] = item.el.value;
         count++;
@@ -883,7 +956,7 @@
     outputOpInFlight = true;
     outputSetupSaveBtn.disabled = true;
     setSetupMsg('Saving credentials...', '');
-    apiFetch('/api/outputs/' + encodeURIComponent(setupOutputId) + '/auth', {
+    apiFetch('/api/outputs/' + encodeURIComponent(id) + '/auth', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
@@ -891,13 +964,13 @@
       if (!r.ok) return apiJsonError(r);
       return r.json();
     }).then(function () {
-      for (var i = 0; i < setupFieldInputs.length; i++)
-        setupFieldInputs[i].el.value = '';
-      setSetupMsg('Credentials saved.', 'good');
+      for (var i = 0; i < inputs.length; i++) inputs[i].el.value = '';
+      if (setupOutputId === id) setSetupMsg('Credentials saved.', 'good');
       outputsLoaded = false;
       loadOutputs(true);
     }).catch(function (e) {
-      setSetupMsg('Could not save credentials: ' + e.message, 'bad');
+      if (setupOutputId === id)
+        setSetupMsg('Could not save credentials: ' + e.message, 'bad');
     }).finally(function () {
       outputOpInFlight = false;
       outputSetupSaveBtn.disabled = false;
@@ -906,6 +979,7 @@
 
   function pairOutputSetup() {
     if (!setupOutputId || outputOpInFlight) return;
+    var id = setupOutputId;
     var ip = ipEl.value.trim();
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) {
       setSetupMsg('Enter the TV/device IPv4 address above first.', 'bad');
@@ -914,7 +988,7 @@
     outputOpInFlight = true;
     outputPairBtn.disabled = true;
     setSetupMsg('Pairing...', '');
-    apiFetch('/api/outputs/' + encodeURIComponent(setupOutputId) + '/pair', {
+    apiFetch('/api/outputs/' + encodeURIComponent(id) + '/pair', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ip: ip, pin: outputPairPinEl.value.trim() })
@@ -922,6 +996,7 @@
       if (!r.ok) return apiJsonError(r);
       return r.json();
     }).then(function (j) {
+      if (setupOutputId !== id) return;
       if (j.need_pin) {
         setSetupMsg(j.message || 'Enter the PIN shown on the TV, then click Pair again.', '');
         outputPairPinEl.focus();
@@ -932,7 +1007,8 @@
       outputsLoaded = false;
       loadOutputs(true);
     }).catch(function (e) {
-      setSetupMsg('Pairing failed: ' + e.message, 'bad');
+      if (setupOutputId === id)
+        setSetupMsg('Pairing failed: ' + e.message, 'bad');
     }).finally(function () {
       outputOpInFlight = false;
       outputPairBtn.disabled = false;
@@ -1059,7 +1135,10 @@
             showMsg('');
             stopLearning('Captured ' + maskToLabel(mask) + '. Click Save & apply to use it.');
           }
-        }).catch(function () {}).finally(function () {
+        }).catch(function (e) {
+          if (!listening || session !== learnSession) return;
+          stopLearning('Capture failed: ' + e.message + '. Click to try again.');
+        }).finally(function () {
           if (session === learnSession) learnPollInFlight = false;
         });
       }, 100);

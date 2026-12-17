@@ -5,6 +5,7 @@
 #include "outputs/profile.hpp"
 
 #include <cstdint>
+#include <map>
 #include <string>
 
 /* Starts the UDP event listener and WiiM HTTPS worker thread. Returns 0 when
@@ -44,6 +45,19 @@ struct NetBridgeProbeResult {
 bool net_bridge_probe_output(const ps5vol::host::OutputProfile &profile,
                              const ps5vol::host::OutputConfig &cfg,
                              NetBridgeProbeResult *out);
+
+struct NetBridgePairResult {
+  bool ok = false;
+  bool need_pin = false;
+  std::string message;
+  std::string error;
+  std::map<std::string, std::string> credentials;
+};
+
+/* Runs a pairing handshake on the network worker thread, which owns all
+ * sceHttp/TLS use, and waits for the result. */
+bool net_bridge_pair_output(const std::string &id, const std::string &ip,
+                            const std::string &pin, NetBridgePairResult *out);
 
 /* Latest raw primary-controller button snapshot for press-to-bind capture.
  * completed_seq increments after each press/chord is fully released, and

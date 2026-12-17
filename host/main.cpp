@@ -270,7 +270,9 @@ void ensure_watcher(onion::ToolboxInject &injector) {
   if (!wait_shellui_ready(pid)) return;
 
   LOG_INFO("ps5vol: injecting watcher into SceShellUI pid=%d", (int)pid);
-  last_inject_at = ts.tv_sec ? ts.tv_sec : 1;
+  timespec inject_ts{};
+  clock_gettime(CLOCK_MONOTONIC, &inject_ts);
+  last_inject_at = inject_ts.tv_sec ? inject_ts.tv_sec : 1;
   const onion::ToolboxInjectionOutcome outcome = injector.inject(
       []() -> pid_t { return onion_find_pid("SceShellUI"); },
       [](pid_t target) -> bool {
@@ -278,6 +280,9 @@ void ensure_watcher(onion::ToolboxInject &injector) {
       },
       kInjectTimeoutMs, kInjectPollMs, pid);
   if (outcome.ready()) {
+    timespec done_ts{};
+    clock_gettime(CLOCK_MONOTONIC, &done_ts);
+    last_inject_at = done_ts.tv_sec ? done_ts.tv_sec : last_inject_at;
     LOG_INFO("ps5vol: watcher online pid=%d", (int)outcome.pid);
     failed_pid = -1;
     failures = 0;

@@ -88,13 +88,17 @@ if [[ "$MODE" == "install" ]]; then
     else
       BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
     fi
+    case "$BASE_URL" in
+      http://*|https://*) ;;
+      *) die "release base URL must start with http:// or https://" ;;
+    esac
     echo "[install] downloading volbridge.elf (${VERSION})..."
-    curl -fsSL --max-time 120 -o "${TMP_DIR}/volbridge.elf" "${BASE_URL}/volbridge.elf" \
+    curl -fsSL --max-time 120 -o "${TMP_DIR}/volbridge.elf" -- "${BASE_URL}/volbridge.elf" \
       || die "could not download ${BASE_URL}/volbridge.elf"
     if [[ "$ALLOW_UNVERIFIED" == "1" ]]; then
       echo "[install] warning: skipping checksum verification (--allow-unverified)" >&2
     else
-      curl -fsSL --max-time 30 -o "${TMP_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS" \
+      curl -fsSL --max-time 30 -o "${TMP_DIR}/SHA256SUMS" -- "${BASE_URL}/SHA256SUMS" \
         || die "could not download ${BASE_URL}/SHA256SUMS (pass --allow-unverified to override)"
       if command -v sha256sum >/dev/null 2>&1; then
         (cd "${TMP_DIR}" && grep ' volbridge\.elf$' SHA256SUMS | sha256sum -c -) \
@@ -105,6 +109,7 @@ if [[ "$MODE" == "install" ]]; then
         fi
         actual="$(shasum -a 256 "${TMP_DIR}/volbridge.elf" | awk '{print $1}')"
         [[ -n "$expected" && "$expected" == "$actual" ]] || die "checksum verification failed"
+        echo "volbridge.elf: OK"
       else
         die "no sha256sum/shasum found; install a SHA-256 tool or pass --allow-unverified"
       fi
@@ -119,6 +124,7 @@ else
 fi
 
 python3 - "$MODE" "$ENGINE" "$HOST" "$FILE" "$PURGE" <<'PY'
+import http.client
 import json
 import sys
 import urllib.error
@@ -141,15 +147,20 @@ def request(method, route, data=None, headers=None):
         body = e.read().decode("utf-8", "replace")
         raise SystemExit("[ps5vol] error: engine answered HTTP %d for %s: %s"
                          % (e.code, route, body[:400]))
-    except (urllib.error.URLError, TimeoutError, OSError) as e:
+    except (urllib.error.URLError, TimeoutError, OSError,
+            http.client.HTTPException) as e:
         reason = getattr(e, "reason", e)
         raise SystemExit("[ps5vol] error: cannot reach ps5upload engine at %s (%s)"
                          % (engine, reason))
     try:
-        return json.loads(body) if body else {}
+        answer = json.loads(body) if body else {}
     except json.JSONDecodeError:
         raise SystemExit("[ps5vol] error: unexpected answer from engine for %s: %s"
                          % (route, body[:400]))
+    if not isinstance(answer, dict):
+        raise SystemExit("[ps5vol] error: unexpected answer from engine for %s: %s"
+                         % (route, body[:400]))
+    return answer
 
 def pldmgr_info():
     info = request("GET", "/api/ps5/pldmgr?" + urllib.parse.urlencode({"host": host}))
@@ -217,7 +228,11 @@ if mode == "uninstall":
     print("[uninstall] done")
     sys.exit(0)
 
-payload = open(path, "rb").read()
+try:
+    with open(path, "rb") as payload_file:
+        payload = payload_file.read()
+except OSError as e:
+    raise SystemExit("[ps5vol] error: could not read %s: %s" % (path, e))
 
 # 1. Upload the payload to Payload Manager under local/volbridge/volbridge.elf.
 query = urllib.parse.urlencode({"host": host, "filename": "volbridge.elf",

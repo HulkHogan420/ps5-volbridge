@@ -22,4 +22,19 @@ output_config_from_values(const ps5vol::web::ConfigValues &values) {
   return cfg;
 }
 
+/* True when a newly loaded config differs from the configuration currently
+ * held by a backend. Empty scheme/port in `next` mean "backend default", so
+ * the backend's resolved values are intentionally not compared in that case.
+ * Options are included so credential/pairing updates trigger a reload. */
+inline bool output_config_differs(const OutputConfig &current,
+                                  const OutputConfig &next) {
+  if (current.id != next.id || current.ip != next.ip ||
+      current.step != next.step || current.base_path != next.base_path ||
+      current.options != next.options)
+    return true;
+  if (!next.scheme.empty() && current.scheme != next.scheme) return true;
+  if (next.port > 0 && current.port != next.port) return true;
+  return false;
+}
+
 } // namespace ps5vol::host

@@ -12,16 +12,16 @@ bool DenonOutputBackend::setup_connection(std::string &error) {
   return ensure_connected(error);
 }
 
-void DenonOutputBackend::send_command(const std::string &command) {
-  std::string error;
-  (void)socket_.write_text(command + "\r", 1500, error);
+bool DenonOutputBackend::send_command(const std::string &command,
+                                      std::string &error) {
+  if (!ensure_connected(error)) return false;
+  return socket_.write_text(command + "\r", 1500, error);
 }
 
 bool DenonOutputBackend::query_line(const std::string &command,
                                     const std::string &prefix,
                                     std::string &line, std::string &error) {
-  if (!ensure_connected(error)) return false;
-  send_command(command);
+  if (!send_command(command, error)) return false;
   for (int i = 0; i < 15; ++i) {
     std::string got;
     if (!socket_.read_line(got, 1500, error)) return false;
@@ -70,24 +70,18 @@ bool DenonOutputBackend::fetch_status(int &volume_norm, int &mute,
 }
 
 bool DenonOutputBackend::write_volume(int target_norm, std::string &error) {
-  if (!ensure_connected(error)) return false;
   const int device = std::max(0, std::min(98, (target_norm * 98 + 50) / 100));
   char command[16];
   std::snprintf(command, sizeof(command), "MV%02d", device);
-  send_command(command);
+  if (!send_command(command, error)) return false;
   std::string line;
-  std::string ignored;
-  (void)socket_.read_line(line, 150, ignored);
-  return true;
+  return socket_.read_line(line, 150, error);
 }
 
 bool DenonOutputBackend::write_mute(int target, std::string &error) {
-  if (!ensure_connected(error)) return false;
-  send_command(target ? "MUON" : "MUOFF");
+  if (!send_command(target ? "MUON" : "MUOFF", error)) return false;
   std::string line;
-  std::string ignored;
-  (void)socket_.read_line(line, 150, ignored);
-  return true;
+  return socket_.read_line(line, 150, error);
 }
 
 } // namespace ps5vol::host

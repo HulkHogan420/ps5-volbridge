@@ -153,14 +153,30 @@ pthread_mutex_t g_wake_mu = PTHREAD_MUTEX_INITIALIZER;
  * all sceHttp calls stay on the thread that created the shared context. */
 pthread_mutex_t g_probe_mu = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t g_probe_cv = PTHREAD_COND_INITIALIZER;
-bool g_probe_busy = false;
 uint64_t g_probe_next_id = 0;
-uint64_t g_probe_pending_id = 0;
+uint64_t g_probe_active_id = 0;  /* outstanding probe, including abandoned */
+uint64_t g_probe_pending_id = 0; /* queued for the worker, not claimed yet */
+uint64_t g_probe_running_id = 0; /* claimed by the worker */
 uint64_t g_probe_done_id = 0;
 uint64_t g_probe_abandoned_id = 0;
 ps5vol::host::OutputProfile g_probe_profile;
 ps5vol::host::OutputConfig g_probe_cfg;
 NetBridgeProbeResult g_probe_result;
+
+/* Pairing handshake, also marshalled onto the network worker thread because
+ * Vizio uses sceHttp and TV adapters use the shared TLS path. */
+pthread_mutex_t g_pair_mu = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_pair_cv = PTHREAD_COND_INITIALIZER;
+uint64_t g_pair_next_id = 0;
+uint64_t g_pair_active_id = 0;
+uint64_t g_pair_pending_id = 0;
+uint64_t g_pair_running_id = 0;
+uint64_t g_pair_done_id = 0;
+uint64_t g_pair_abandoned_id = 0;
+std::string g_pair_id;
+std::string g_pair_ip;
+std::string g_pair_pin;
+NetBridgePairResult g_pair_result;
 
 void wake_worker() {
   pthread_mutex_lock(&g_wake_mu);
@@ -404,11 +420,13 @@ void process_probe_request() {
   ps5vol::host::OutputConfig cfg;
   uint64_t id = 0;
   pthread_mutex_lock(&g_probe_mu);
-  if (g_probe_pending_id == 0 || g_probe_pending_id == g_probe_done_id) {
+  if (g_probe_pending_id == 0) {
     pthread_mutex_unlock(&g_probe_mu);
     return;
   }
   id = g_probe_pending_id;
+  g_probe_pending_id = 0;
+  g_probe_running_id = id;
   profile = g_probe_profile;
   cfg = g_probe_cfg;
   pthread_mutex_unlock(&g_probe_mu);
@@ -434,14 +452,73 @@ void process_probe_request() {
   }
 
   pthread_mutex_lock(&g_probe_mu);
+  g_probe_running_id = 0;
   g_probe_result = result;
   g_probe_done_id = id;
   if (g_probe_abandoned_id == id) {
     g_probe_abandoned_id = 0;
-    g_probe_busy = false;
+    g_probe_active_id = 0;
+    g_probe_done_id = 0;
   }
   pthread_cond_broadcast(&g_probe_cv);
   pthread_mutex_unlock(&g_probe_mu);
+}
+
+void process_pair_request() {
+  std::string id;
+  std::string ip;
+  std::string pin;
+  uint64_t job_id = 0;
+  pthread_mutex_lock(&g_pair_mu);
+  if (g_pair_pending_id == 0) {
+    pthread_mutex_unlock(&g_pair_mu);
+    return;
+  }
+  job_id = g_pair_pending_id;
+  g_pair_pending_id = 0;
+  g_pair_running_id = job_id;
+  id = g_pair_id;
+  ip = g_pair_ip;
+  pin = g_pair_pin;
+  pthread_mutex_unlock(&g_pair_mu);
+
+  NetBridgePairResult result;
+  auto backend = ps5vol::host::output_registry().create(id);
+  if (!backend) {
+    result.error = "output not found";
+  } else {
+    Config cfg;
+    cfg.id = id;
+    cfg.ip = ip;
+    cfg.scheme.clear();
+    cfg.port = 0;
+    (void)backend->configure(cfg);
+    if (!backend->pairing_supported()) {
+      result.error = "pairing is not supported by this output";
+    } else if (!backend->pair(pin, result.credentials, result.error)) {
+      if (backend->pair_needs_pin() && pin.empty()) {
+        result.need_pin = true;
+        result.error.clear();
+      } else if (result.error.empty()) {
+        result.error = "pairing failed";
+      }
+    } else {
+      result.ok = true;
+      result.message = "paired";
+    }
+  }
+
+  pthread_mutex_lock(&g_pair_mu);
+  g_pair_running_id = 0;
+  g_pair_result = std::move(result);
+  g_pair_done_id = job_id;
+  if (g_pair_abandoned_id == job_id) {
+    g_pair_abandoned_id = 0;
+    g_pair_active_id = 0;
+    g_pair_done_id = 0;
+  }
+  pthread_cond_broadcast(&g_pair_cv);
+  pthread_mutex_unlock(&g_pair_mu);
 }
 
 void *net_worker(void *) {
@@ -500,14 +577,13 @@ void *net_worker(void *) {
     const ConfigLoadResult result = read_config(next);
     if (result == ConfigLoadResult::Ok) {
       const bool output_changed =
-          !g_output || g_output->id() != next.id ||
-          g_output_generation != ps5vol::host::output_registry().generation();
+          g_output &&
+          (g_output->id() != next.id ||
+           g_output_generation != ps5vol::host::output_registry().generation());
       const bool endpoint_changed =
-          !g_output || output_changed || g_output->config().ip != next.ip ||
-          (!next.scheme.empty() && g_output->config().scheme != next.scheme);
-      const bool changed = !g_output || output_changed || endpoint_changed ||
-                           g_output->config().step != next.step;
-      if (changed) {
+          !g_output || output_changed ||
+          ps5vol::host::output_config_differs(g_output->config(), next);
+      if (endpoint_changed) {
         apply_config(next);
         if (g_output)
           LOG_INFO("ps5vol-net: reloaded config: %s at %s://%s, "
@@ -527,6 +603,7 @@ void *net_worker(void *) {
 
   for (;;) {
     process_probe_request();
+    process_pair_request();
     handle_reload_request();
     if (udp < 0) {
       udp = open_udp_on(kEventPort);
@@ -552,7 +629,7 @@ void *net_worker(void *) {
     }
 
     const int64_t deadline_now = monotonic_ms();
-    int64_t next_due = deadline_now;
+    int64_t next_due = deadline_now + 1000;
     if (g_output) {
       const ps5vol::host::OutputState state = g_output->state();
       next_due = state.synced ? state.last_sync_ms + kSyncIdleMs
@@ -607,6 +684,7 @@ void *net_worker(void *) {
       } else if (rev & POLLIN) {
         drain_wake_pipe(wake_fd);
         process_probe_request();
+        process_pair_request();
         handle_reload_request();
       }
     }
@@ -620,12 +698,19 @@ void *net_worker(void *) {
       char buf[16];
       const ssize_t n = recv(udp, buf, sizeof(buf), 0);
       if (n > 0) {
+        bool applied = false;
         for (ssize_t i = 0; i < n; ++i) {
+          const char token = buf[i];
+          if (token != ps5vol::loopback::kTokenVolumeUp &&
+              token != ps5vol::loopback::kTokenVolumeDown &&
+              token != ps5vol::loopback::kTokenMute)
+            continue;
           const int64_t event_now = monotonic_ms();
-          note_event(buf[i], event_now);
-          apply_output_event(buf[i], event_now);
+          note_event(token, event_now);
+          apply_output_event(token, event_now);
+          applied = true;
         }
-        publish_state();
+        if (applied) publish_state();
       }
     }
     if (raw_idx >= 0 && pr > 0) {
@@ -748,14 +833,16 @@ bool net_bridge_probe_output(const ps5vol::host::OutputProfile &profile,
   *out = NetBridgeProbeResult{};
 
   pthread_mutex_lock(&g_probe_mu);
-  if (g_probe_busy) {
+  if (g_probe_active_id != 0) {
     pthread_mutex_unlock(&g_probe_mu);
     out->error = "another output probe is in progress";
     return false;
   }
-  g_probe_busy = true;
   const uint64_t id = ++g_probe_next_id;
+  g_probe_active_id = id;
   g_probe_pending_id = id;
+  g_probe_done_id = 0;
+  g_probe_abandoned_id = 0;
   g_probe_profile = profile;
   g_probe_cfg = cfg;
   g_probe_result = NetBridgeProbeResult{};
@@ -779,13 +866,75 @@ bool net_bridge_probe_output(const ps5vol::host::OutputProfile &profile,
   const bool completed = g_probe_done_id == id;
   if (completed) {
     *out = g_probe_result;
-    g_probe_busy = false;
+    g_probe_done_id = 0;
+    g_probe_active_id = 0;
     g_probe_abandoned_id = 0;
   } else {
     out->error = "output probe timed out";
     g_probe_abandoned_id = id;
+    /* If the worker never picked the request up (for example the network
+       thread failed to start or is stuck before its poll loop), cancel the
+       pending slot so later probes are not locked out forever. If the worker
+       is already running it, leave the slot owned until completion clears
+       it. */
+    if (g_probe_pending_id == id && g_probe_running_id == 0) {
+      g_probe_pending_id = 0;
+      g_probe_abandoned_id = 0;
+      g_probe_active_id = 0;
+    }
   }
   pthread_mutex_unlock(&g_probe_mu);
+  return completed && out->ok;
+}
+
+bool net_bridge_pair_output(const std::string &id, const std::string &ip,
+                            const std::string &pin, NetBridgePairResult *out) {
+  if (!out) return false;
+  *out = NetBridgePairResult{};
+
+  pthread_mutex_lock(&g_pair_mu);
+  if (g_pair_active_id != 0) {
+    pthread_mutex_unlock(&g_pair_mu);
+    out->error = "another output pairing is in progress";
+    return false;
+  }
+  const uint64_t job_id = ++g_pair_next_id;
+  g_pair_active_id = job_id;
+  g_pair_pending_id = job_id;
+  g_pair_done_id = 0;
+  g_pair_abandoned_id = 0;
+  g_pair_id = id;
+  g_pair_ip = ip;
+  g_pair_pin = pin;
+  g_pair_result = NetBridgePairResult{};
+  pthread_mutex_unlock(&g_pair_mu);
+  wake_worker();
+
+  struct timespec deadline {};
+  clock_gettime(CLOCK_REALTIME, &deadline);
+  deadline.tv_sec += 8;
+
+  pthread_mutex_lock(&g_pair_mu);
+  while (g_pair_done_id != job_id) {
+    const int rc = pthread_cond_timedwait(&g_pair_cv, &g_pair_mu, &deadline);
+    if (rc == ETIMEDOUT) break;
+  }
+  const bool completed = g_pair_done_id == job_id;
+  if (completed) {
+    *out = g_pair_result;
+    g_pair_done_id = 0;
+    g_pair_active_id = 0;
+    g_pair_abandoned_id = 0;
+  } else {
+    out->error = "output pairing timed out";
+    g_pair_abandoned_id = job_id;
+    if (g_pair_pending_id == job_id && g_pair_running_id == 0) {
+      g_pair_pending_id = 0;
+      g_pair_abandoned_id = 0;
+      g_pair_active_id = 0;
+    }
+  }
+  pthread_mutex_unlock(&g_pair_mu);
   return completed && out->ok;
 }
 

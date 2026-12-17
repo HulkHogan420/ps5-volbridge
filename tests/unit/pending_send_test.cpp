@@ -33,6 +33,14 @@ int main() {
   events.pop_front();
   assert(events.empty());
 
+  // Each pending event is aged from its own enqueue time, not the oldest
+  // event that has since been popped.
+  events.push('A', 1000);
+  events.push('B', 1500);
+  events.pop_front();
+  assert(events.front(1501, &ch) && ch == 'B');
+  events.pop_front();
+
   // Stale pending events are discarded.
   events.push('M', 3000);
   assert(!events.front(3000 + kPendingSendMaxAgeMs + 1, &ch));
