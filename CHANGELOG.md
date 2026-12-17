@@ -5,6 +5,14 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
+## Unreleased
+
+### Fixed
+- Keep the built-in output **Setup** panel hidden until its button is clicked;
+  refreshing the page while unlocked could leave an empty Setup section visible.
+- Clarify the discovery hint to mention built-in output rules and custom-profile
+  discovery rules.
+
 ## v2.2.0 — Wide-net adapters, pairing, and profile upgrades
 
 Expands PS5 Volume Bridge from three built-in outputs to 17, adds pairing and

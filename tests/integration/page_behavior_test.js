@@ -656,6 +656,7 @@ async function main() {
   assert(el('output_msg').textContent.includes('Deleted custom output.'));
 
   // Built-in output setup: save credentials and pairing PIN flow.
+  assert.strictEqual(el('output_setup').hidden, true);
   const vizioRow = outputRow('vizio');
   assert(vizioRow && vizioRow.children.length === 2);
   vizioRow.children[1].dispatch('click');

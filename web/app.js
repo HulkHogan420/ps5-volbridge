@@ -278,7 +278,7 @@
     form.hidden = locked;
     diagnosticsCard.hidden = locked;
     if (outputsCard) outputsCard.hidden = locked;
-    if (outputSetup) outputSetup.hidden = locked;
+    if (outputSetup && locked) outputSetup.hidden = true;
     if (locked) {
       pinCard.hidden = false;
       statusEl.className = 'card status off';

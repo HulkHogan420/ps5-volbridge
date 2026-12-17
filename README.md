@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/assets/social-preview.png" alt="PS5 Volume Bridge — control your amplifier from a DualSense on a jailbroken PS5" width="860">
+  <img src="docs/assets/social-preview.png" alt="PS5 Volume Bridge — control your TV volume from a DualSense with 17 built-in output adapters" width="860">
   <h1>PS5 Volume Bridge</h1>
   <p><strong>Control your TV volume from a DualSense on a jailbroken PS5.</strong><br>
   17 built-in output adapters · amps · AV receivers · smart TVs · Cast · Home Assistant · custom HTTP profiles<br>
@@ -35,18 +35,23 @@
 > Screenshots show the real embedded settings page with demo data.
 
 <p align="center">
-  <img src="docs/assets/settings-page.png" alt="Settings page showing output selection and discovered devices" width="390">
-  <img src="docs/assets/profile-discovery.png" alt="Custom HTTP profile discovery matching editor" width="390">
+  <img src="docs/assets/settings-page.png" alt="Settings page showing output selection and matching discovered devices" width="390">
+  <img src="docs/assets/output-setup.png" alt="Built-in Output Setup panel for Vizio SmartCast with saved credentials and TV pairing PIN prompt" width="390">
+  <br>
+  <em>Pick any of the 17 built-in adapters or a custom profile; save credentials and pair supported TVs from <strong>Setup</strong>.</em>
 </p>
 
 <p align="center">
-  <img src="docs/assets/discovery-demo.gif" alt="Animated demo: discover devices, then select a Sonos output" width="420">
+  <img src="docs/assets/discovery-demo.gif" alt="Animated demo: discover matching amps, TVs and speakers, then select a Sonos output" width="420">
   <br>
   <em>Discover matching devices and switch outputs in one click.</em>
 </p>
 
 <p align="center">
   <img src="docs/assets/outputs-manager.png" alt="Outputs manager and custom HTTP profile editor" width="390">
+  <img src="docs/assets/profile-discovery.png" alt="Custom HTTP profile discovery matching section and save controls" width="390">
+  <br>
+  <em>Build, test and save custom HTTP profiles without rebuilding the payload.</em>
 </p>
 
 ## Outputs at a glance
