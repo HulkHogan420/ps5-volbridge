@@ -166,6 +166,7 @@ python3 tools/embed_assets.py --output "${GEN_DIR}/web_assets.hpp"
 node tests/integration/check_page_js.js
 node tests/integration/page_behavior_test.js
 python3 tests/integration/install_test.py
+python3 tests/integration/native_metadata_test.py
 
 cat > "${TMP_DIR}/CHANGELOG.md" <<'EOF'
 # Changelog

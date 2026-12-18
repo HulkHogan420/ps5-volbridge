@@ -10,11 +10,15 @@
     <img src="https://img.shields.io/badge/PS5-13.60%20tested-003791?style=for-the-badge&logo=playstation&logoColor=white" alt="PS5 13.60 tested">
     <img src="https://img.shields.io/badge/license-GPL--3.0-2ecc71?style=for-the-badge" alt="License GPL-3.0">
   </p>
+  <p>
+    <a href="https://prosperostore.net/app/PPSA91085/"><img src="https://img.shields.io/badge/ProsperoStore-PPSA91085-6f42c1?style=for-the-badge" alt="ProsperoStore listing"></a>
+    <a href="https://recompstore.com/game/PPSA91085"><img src="https://recompstore.com/assets/press/badge-dark.svg" alt="Get it on RecompStore" height="28"></a>
+  </p>
 </div>
 
-`volbridge.elf` runs in the background on a jailbroken PS5, watches controller gestures in the system UI, and sends volume/mute/relative-key commands over your local network to the selected output backend. Built-ins cover **amplifiers and streamers** (WiiM/Linkplay, Yamaha MusicCast, Sonos, BluOS/Bluesound/NAD, generic UPnP/DLNA), **AV receivers** (Denon/Marantz, HEOS, Onkyo/Pioneer/Integra), **smart TVs** (Roku TV, Sony Bravia, Philips JointSpace, Vizio SmartCast, Panasonic VIERA, LG webOS, Samsung Tizen), **Google Cast / Android TV** devices, and **Home Assistant REST** media players — plus user-defined **custom HTTP profiles**. In an eARC/CEC setup the amplifier attenuates the audio and the TV's native volume overlay follows it. A built-in settings page and a **PS5 Volume Bridge** tile in the Media tab let you manage everything from a phone, PC, or the console itself, including per-output credentials and TV pairing.
+`volbridge.elf` runs in the background on a jailbroken PS5, watches controller gestures in the system UI, and sends volume/mute/relative-key commands over your local network to the selected output backend. The **native PS5 app** (`PPSA91085`, `PPSA91085.zip`) puts PS5 Volume Bridge on the home screen: open it to start the bundled helper and open the settings page in the PS5 browser, or use the store of your choice. Built-ins cover **amplifiers and streamers** (WiiM/Linkplay, Yamaha MusicCast, Sonos, BluOS/Bluesound/NAD, generic UPnP/DLNA), **AV receivers** (Denon/Marantz, HEOS, Onkyo/Pioneer/Integra), **smart TVs** (Roku TV, Sony Bravia, Philips JointSpace, Vizio SmartCast, Panasonic VIERA, LG webOS, Samsung Tizen), **Google Cast / Android TV** devices, and **Home Assistant REST** media players — plus user-defined **custom HTTP profiles**. In an eARC/CEC setup the amplifier attenuates the audio and the TV's native volume overlay follows it. A built-in settings page, the native app and the **PS5 Volume Bridge** tile in the Media tab let you manage everything from a phone, PC, or the console itself, including per-output credentials and TV pairing.
 
-> Tested on PS5 system software **13.60** with a **WiiM Amp Pro** on firmware `Linkplay.5.2.834734`; custom HTTP profiles and enriched discovery were also verified on the console. All additional built-in adapters are covered by host mock HTTP/TCP/WebSocket/Cast tests and are waiting for real-hardware reports — see [`COMPATIBILITY.md`](COMPATIBILITY.md).
+> Tested on PS5 system software **13.60** with a **WiiM Amp Pro** on firmware `Linkplay.5.2.834734`; custom HTTP profiles and enriched discovery were also verified on the console. The native launcher was verified on console for installation/launch, existing-bridge detection, browser opening and clean exit. All additional built-in adapters are covered by host mock HTTP/TCP/WebSocket/Cast tests and are waiting for real-hardware reports — see [`COMPATIBILITY.md`](COMPATIBILITY.md).
 >
 > This is homebrew for a jailbroken console. It is not affiliated with Sony Interactive Entertainment or WiiM / Linkplay. Use at your own risk.
 
@@ -28,7 +32,7 @@
 | 🔐 **Credentials & pairing** | Per-output Setup panel for PSKs/tokens/entity IDs and pairing flows for LG webOS, Samsung Tizen and Vizio SmartCast; secrets stay in a `0600` host file and are never returned by the API. |
 | 🔎 **Smart discovery** | SSDP/UPnP finds matching devices by built-in output rules and custom profile `discovery` rules, then fills the IP and selects the output in one click. |
 | 📱 **No extra app** | Settings page served from the PS5 itself on port 8085, optionally PIN-protected, with no cloud or external assets. |
-| 🧱 **Built for PS5** | Embedded ShellUI watcher, automatic Media-tab tile (`VOLB00001`), one-command installer, and live config reload instead of rebooting. |
+| 🧱 **Built for PS5** | Native home-screen app (`PPSA91085`), embedded ShellUI watcher, automatic Media-tab tile (`VOLB00001`), one-command installer, and live config reload instead of rebooting. |
 
 ## Screenshots
 
@@ -80,6 +84,15 @@
 Set the active output with `output=...` in `config.ini` or on the settings page. Built-in outputs that need a token, PSK, username/password or pairing show a **Setup** button in the Outputs card; credentials are stored only on the PS5 in `/data/ps5vol/output-credentials.json` (mode `0600`) and the API never returns the stored values. See [`profiles/README.md`](profiles/README.md) and `profiles/examples/` for Kodi, VLC, Home Assistant and Roku TV profile examples.
 
 ## Quick start
+
+### With a store (native PS5 app)
+
+1. Open **ProsperoStore** or **RecompStore** on the PS5 and install **PS5 Volume Bridge** (`PPSA91085`), or unzip the release [`PPSA91085.zip`](https://github.com/HulkHogan420/ps5-volbridge/releases/latest) and copy `PPSA91085/` to `/data/homebrew/` (or another ShadowMountPlus homebrew folder).
+2. Make sure an **ELF loader on port 9021** is available (etaHEN/elfldr, as required by both stores) and ShadowMountPlus is running.
+3. Open **PS5 Volume Bridge** from the home screen. It starts the bundled `volbridge.elf` helper when needed and opens the settings page in the PS5 browser.
+4. Pick the output and set the device IP — or click **Discover devices on LAN** — then click **Save & apply**.
+
+### With a payload manager (classic install)
 
 1. Download [`volbridge.elf` and `SHA256SUMS`](https://github.com/HulkHogan420/ps5-volbridge/releases/latest) from the latest release.
 2. Install through ps5upload's Payload Manager:
@@ -211,6 +224,19 @@ volbridge.elf host  ──HTTP(S)──►  selected output backend (WiiM/Linkpl
 
 ## Installation
 
+### Native PS5 app / stores
+
+The native title `PPSA91085` is the recommended clean install for new users. It is a small launcher that carries `volbridge.elf` inside the app folder, sends it to the local ELF loader on `127.0.0.1:9021` if the bridge is not running, waits for the settings server on port `8085`, then opens `http://127.0.0.1:8085/` in the PS5 browser. The app itself stores nothing; settings, logs, profiles and credentials stay in `/data/ps5vol`, outside the replaceable app folder, so updates preserve them.
+
+- **ProsperoStore:** [`PPSA91085` listing](https://prosperostore.net/app/PPSA91085/) (also available from `prosperostore.net/submit/` catalog metadata in `native/sce_sys/param.json`).
+- **RecompStore:** [`PPSA91085` listing](https://recompstore.com/game/PPSA91085).
+- **Manual store-style install:** download `PPSA91085.zip` from the release, unzip it so the folder is `/data/homebrew/PPSA91085/` with `eboot.bin` and `sce_sys/` inside, and let ShadowMountPlus scan it. If the console reports `CE-107750-0`, set the folder and its files to `0777`.
+- **Requirements:** a jailbroken PS5 with an ELF loader on port `9021` (etaHEN or elfldr), ShadowMountPlus, and internet access on the console only if you use a store. Open the app once after each console reboot; the helper stays active until the next reboot.
+- **Updating:** update through the store, or replace `PPSA91085/` with the folder from the new release. `contentVersion` is raised in `native/sce_sys/param.json` and `param.json` keeps the same title ID, concept and content IDs so stores see updates.
+- **Why it is safe:** the app is open source GPL-3.0, ships its own clean-room runtime module, contains no copyrighted console data, and only talks to loopback (`127.0.0.1:9021` and `127.0.0.1:8085`). The payload helper it starts is the same `volbridge.elf` documented below.
+
+The store catalogs and review policy require native PS5 titles (title ID, `eboot.bin`, `sce_sys/param.json`, `.zip` release asset), so `PPSA91085.zip` is built alongside the payload release assets. See [`native/README.md`](native/README.md) for the launcher source layout, title ID, build, and submission details.
+
 ### One-command install (ps5upload engine)
 
 If you already run the [ps5upload](https://github.com/phantomptr/ps5upload) engine on a computer on the same LAN, the installer downloads the latest release, verifies its checksum, uploads it into Payload Manager as `local/volbridge`, and adds it to the boot autoload list:
@@ -220,7 +246,7 @@ If you already run the [ps5upload](https://github.com/phantomptr/ps5upload) engi
 ```
 
 - Requirements on the computer running the script: `python3`, the ps5upload engine reachable at `http://127.0.0.1:19113`, and `curl` plus `sha256sum`/`shasum` when downloading a release (`--file` needs neither `curl` nor the checksum tools). Calls to the local engine bypass any `HTTP_PROXY`/`HTTPS_PROXY` environment settings.
-- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v2.2.1`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall [--purge]`, `--host` or `PS5_HOST`.
+- Options: `--engine <url>` (or `PS5UPLOAD_URL`), `--version <tag>` (for example `v2.3.0`; default latest), `--file <path>` (install a local `volbridge.elf` instead of downloading), `--allow-unverified` (skip release SHA-256 verification; not recommended), `--uninstall [--purge]`, `--host` or `PS5_HOST`.
 - Downloading a release now fails closed if `SHA256SUMS` or a SHA-256 tool is missing or the checksum does not match; `--allow-unverified` is required for old/custom releases without checksums.
 - The script requires Payload Manager to be running on the PS5. It preserves your existing autoload entries and pauses, appends `local/volbridge` only if missing, and does not enable autoload if you had disabled it (it prints a note instead).
 - After it finishes, reboot the PS5 and wait about two minutes for the ready notification, then configure the selected output on the settings page (use **Discover devices on LAN**).
@@ -358,11 +384,12 @@ The script builds a local builder image from [`Dockerfile`](Dockerfile) on first
 Outputs:
 
 ```text
-out/volbridge.elf      host payload (the file you install)
+out/volbridge.elf      host payload (classic install)
 out/vol_shellui.elf    watcher, also embedded inside volbridge.elf
+out/PPSA91085.zip      native PS5 app folder for ProsperoStore/RecompStore/manual install
 ```
 
-Only `out/volbridge.elf` needs to be copied to the PS5.
+For the classic payload install, copy `out/volbridge.elf` to the PS5. For a store-style install, use `out/PPSA91085.zip` (it contains the app folder, including the bundled `volbridge.elf`).
 
 **Host tests:** `./test.sh` generates the embedded web header and runs the C++ unit tests (`pad_test`, `button_table_test`, `settings_util_test`, `pin_hash_util_test`, `config_util_test`, `discover_util_test`, `home_tile_plan_test`, `json_util_test`, `pending_send_test`, `output_registry_test`, `profile_parser_test`, `output_credentials_test`), socket-level discovery HTTP tests, custom-profile and profile-upgrade HTTP tests, built-in MusicCast/Sonos HTTP tests, mock HTTP/TCP/WebSocket/Cast tests for BluOS, Denon, HEOS, Onkyo, Roku TV, Bravia, Philips, UPnP, Vizio, Panasonic, LG webOS, Samsung Tizen and Home Assistant, the host compiled `settings_server` HTTP integration test (including startup PIN migration, output API CRUD and credentials/pairing), compile-checks watcher controls and discovery helpers, checks the real `web/` JavaScript/CSS assets with Node, and runs the mock-engine installer tests (`tests/integration/install_test.py`, including release checksum and purge paths). Requirements: `g++`, `python3`, and `node`.
 
@@ -386,6 +413,7 @@ The result is `build/bin/volbridge.elf`; the embedded watcher is `build/bin/vol_
 
 ### Source layout
 
+- `native/` — native PS5 title `PPSA91085`: launcher source (`src/main.cpp`), `sce_sys/param.json` + icon, clean-room runtime build tooling and `tools/build.sh` that produces `PPSA91085.zip`. Resolves the ELF loader (port 9021), launches the bundled helper and opens the settings page.
 - `common/` — shared pure helpers/headers: `button_table.hpp`, `settings_util.hpp`, `config_util.hpp`, `pin_hash_util.hpp`, `raw_capture_util.hpp`, `loopback_protocol.hpp`, `json_util.hpp`, `discovery_util.hpp`.
 - `host/` — host payload modules: `main.cpp` (lifecycle/injection/ready toast), `runtime_status.*`, `config_store.*`, `output_credentials.*`, `wiim_client.*`, `ps5_net.*`, `net_bridge.*`, `discover.*`, `home_tile.*`, `settings_server.*` + `default_backend.cpp`, `version.hpp`, embedded icon/ELF sources; `host/outputs/` holds the output backend interface, registry, shared HTTP/TCP/WebSocket/TLS/Cast helpers, 17 built-in adapters and the custom HTTP profile engine.
 - `profiles/` — custom output profile schema documentation and `profiles/examples/` JSON profiles.
@@ -446,7 +474,7 @@ ps5vol-ui: watcher online pid=... port=39032
 | No volume changes right after boot | Wait ~2 minutes; the host waits for `SceShellUI` to settle. Check both logs. |
 | No volume changes at all | Is `wiim_ip` set correctly for the selected output? Can the PS5 reach the amplifier? Does `volbridge.log` show `initial state` and `watcher online`? Check the selected output and its port/scheme on the settings page. |
 | `no valid wiim_ip` in log | Open `http://<PS5-IP>:8085/` and save the device IP, or create `/data/ps5vol/config.ini` with `wiim_ip=<address>`. The worker retries every 2 seconds. |
-| Settings page does not open | Check the PS5 is online; use `http://<PS5-IP>:8085/` (HTTP, port 8085). Look for `ps5vol-web: settings page` or bind warnings in `volbridge.log`; make sure port 8085 is not blocked or used by another service. |
+| Settings page does not open | Check the PS5 is online; use `http://<PS5-IP>:8085/` (HTTP, port 8085). Look for `ps5vol-web: settings page` or bind warnings in `volbridge.log`; make sure port 8085 is not blocked or used by another service. If you installed the native app (`PPSA91085`), make sure an ELF loader is listening on port 9021 and open the app again; its diagnostic log is `/download0/ps5vol-app.log` and launcher lines also appear in the kernel log as `ps5vol-app:`. |
 | Saved settings show "Not reachable yet" | The IP is valid but the PS5 cannot reach the WiiM there. Check the address, VLAN/firewall isolation, and WiiM power. |
 | Log shows events, but volume does not change | Check `ps5vol-net` warnings for HTTP/SSL errors; confirm the WiiM API is reachable over HTTPS from the LAN. |
 | Mute does not trigger | Double-tap the chosen modifier quickly with the axis centred. A tilted tap is treated as a volume gesture and does not count; a triple tap does not mute. |
@@ -482,6 +510,8 @@ This project is built on the work of the PS5 homebrew community. In particular:
 
 - [`rawalakshay/fps-monitor-panel`](https://github.com/rawalakshay/fps-monitor-panel) and OnionHEN / LightningMods for the standalone payload bootstrap, ShellUI injection, `GamePad.GetData` shortcut pattern, detour/injection libraries, and support code.
 - [ps5-payload-dev/sdk](https://github.com/ps5-payload-dev/sdk) and [elfldr](https://github.com/ps5-payload-dev/elfldr) for the toolchain, ELF/networking helpers and self-signed SSL callback pattern.
+- [ps5-native-app-boilerplate](https://github.com/BlackBearReloaded/ps5-native-app-boilerplate) by BlackBearReloaded (via [DriftCheck](https://github.com/felipemelchior/driftcheck5) for the small clean-room native build scaffolding) for the native PS5 title packaging, FSELF conversion and clean-room runtime module.
+- [ProsperoStore](https://prosperostore.net/) and [RecompStore](https://recompstore.com/) for the community PS5 homebrew stores.
 - The WiiM / Linkplay community for documenting the local `httpapi.asp` commands.
 
 See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for full component notices and license terms.

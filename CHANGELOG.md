@@ -5,11 +5,30 @@ summary, sections grouped by area, and a short Notes section. GitHub Releases
 use the matching `## vX.Y.Z` section from this file as the release body and
 title. See `RELEASE_NOTES_TEMPLATE.md` for the format.
 
-## Unreleased
+## v2.3.0 — Native PS5 app, store listings, and hardening
 
-Broad correctness, security and robustness pass across the host, watcher,
-settings server, web page, output adapters and tooling. No config or API
-format changes; version remains 2.2.1 until the next release is cut.
+Adds a native PS5 title (`PPSA91085`) that launches the bundled bridge helper
+from the home screen and opens the settings page, packaged as a `.zip` for
+ProsperoStore and RecompStore. The existing `volbridge.elf` payload/installer
+path remains available, and this release also includes a broad correctness,
+security and robustness pass across the host, watcher, settings server, web
+page, output adapters and tooling. No config or API format changes.
+
+### Highlights
+- **Native PS5 app:** `PPSA91085` (`native/`) launches `volbridge.elf` through
+  the local ELF loader on port 9021 when the bridge is not already running,
+  waits for the settings server on port 8085, and opens the settings page in the
+  PS5 browser. Opening it again while the bridge runs just opens the settings
+  page. Installed by copying the `PPSA91085/` folder to `/data/homebrew/` (or
+  through a store).
+- **Store-ready release asset:** `PPSA91085.zip` contains the complete app
+  folder (`eboot.bin`, `sce_module/`, `sce_sys/`, and the bundled
+  `assets/payload/volbridge.elf`) and is attached alongside `volbridge.elf` and
+  `SHA256SUMS`. The app carries its own clean-room runtime module and reports a
+  raised `contentVersion` for store update checks.
+- **ProsperoStore / RecompStore listings:** native title metadata, icon,
+  screenshots and submission notes are in `native/` and listed below in the
+  README.
 
 ### Fixed
 - **Outputs and adapters:** credential, option and pairing changes now reload
@@ -69,11 +88,24 @@ format changes; version remains 2.2.1 until the next release is cut.
   prints checksum OK in the `shasum` path.
 
 ### Developer notes
+- Added the `native/` PS5 title build (PS5 Payload SDK, clean-room runtime and
+  FSELF packaging) and included `PPSA91085.zip` in the build and release
+  workflow. The launcher was verified on console for installation/launch,
+  existing-bridge detection, browser launch and clean exit.
 - Added regression coverage for pending event aging, header parsing without
   final CRLF, XML/HTTP framing, JSON edge cases, legacy PIN rendering, PBKDF2
   iteration limits, output option reloads, Cast request IDs, Vizio relative
   unmute, profile mute/port/base-path behavior, WebSocket fragmentation and
   HTTP/WebSocket adapters.
+
+### Notes
+- Native app install requires a jailbroken PS5 with an ELF loader on port 9021
+  (such as etaHEN/elfldr) and ShadowMountPlus for the home-screen folder; the
+  app starts the helper on launch, so open it once after each reboot. Store
+  installs also require the store's normal prerequisites.
+- Exact update/install instructions and store links are in the README. The
+  existing Media-tab shortcut (`VOLB00001`) and payload-only installation path
+  remain unchanged.
 
 ## v2.2.1 — Setup panel fix and refreshed docs
 

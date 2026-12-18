@@ -1,6 +1,10 @@
 out/
 build/
 build-*/
+.deps/
+dist/
+native/runtime/libc.prx
+native/assets/payload/
 *.log
 *.o
 *.a

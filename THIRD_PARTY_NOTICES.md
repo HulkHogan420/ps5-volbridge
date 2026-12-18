@@ -28,6 +28,7 @@ third-party files listed below; their file-level notices are kept unchanged.
 | libhijacker, libNineS | `upstream/source/libhijacker/`, `upstream/source/libNineS/` | CMake headers credit ChendoChap, Specter, Znullptr (PS5SDK template) | Received under GNU GPL-3.0 with the upstream project; no file-level notice |
 | Mono runtime struct layouts | `upstream/source/shellui/include/monodef.h` | Mono project contributors | MIT (Mono runtime license) |
 | FreeBSD `kinfo_proc` layout | `upstream/source/include/freebsd-helper.h` | The Regents of the University of California / FreeBSD contributors | BSD-3-Clause |
+| PS5 native app build scaffolding and clean-room runtime (`native/tooling/`, `native/tools/`, `native/runtime/libc.prx.sha256`) | `native/` | BlackBearReloaded (ps5-native-app-boilerplate), via Felipe Melchior's DriftCheck | GNU GPL-3.0-or-later; original notices retained in file headers |
 
 ## Other acknowledgements
 
