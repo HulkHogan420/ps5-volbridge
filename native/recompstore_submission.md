@@ -75,15 +75,18 @@ the classic `volbridge.elf` payload asset for Payload Manager users.
 
 1. Sign in first (GitHub developer account); the form refuses a GitHub project
    from a signed-out visitor.
-2. Pick **PS5** as the platform. That hides the recomp-only fields (game
-   pairing, RecompLauncher SDK questions, achievements); leave them alone.
+2. Pick **PS5** as the platform. PS5 keeps the whole form on one page and hides
+   the recomp-only fields (game pairing, RecompLauncher SDK questions,
+   achievements); leave them alone. Required: Name, Made by, Email, GitHub
+   repository, Description and the rights box.
 3. `PPSA91085` is not in RecompStore's title-ID list, so the clash check passes.
    The release asset name never changes between versions, so an exact
    `PPSA91085.zip` is enough (no `*` needed).
-4. Upload the icon (`native/sce_sys/icon0.png`, 512×512) and 1–4 screenshots
-   from `docs/assets/` as files. The page needs at least one screenshot of the
-   app running.
-5. Tick the rights box and answer the AI question with **Yes** if it is shown.
+4. Pictures are optional for PS5 but worth adding: the icon
+   (`native/sce_sys/icon0.png`, 512×512) and up to four screenshots from
+   `docs/assets/` as files, 8 MB each.
+5. Tick the rights box and answer the AI question with **Yes** if it is shown
+   (it is a PC-only field today).
 6. Optional but faster: upload `PPSA91085.zip` to VirusTotal and paste the
    report link. A new native binary with a bundled helper often gets a flag or
    two; 3+ flags put the listing on hold until they clear it.
