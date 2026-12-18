@@ -18,7 +18,7 @@ in <https://recompstore.com/submit>. The release and artifact already exist at
 | Version | `2.3.0` |
 | Title ID | `PPSA91085` |
 | Web link | `https://github.com/HulkHogan420/ps5-volbridge` |
-| Web link 2 | `https://github.com/darkxex/ps5-homebrew-catalog/pull/1861` |
+| Web link 2 | `https://prosperostore.net/app/PPSA91085/` |
 
 ## One-line summary (160 max)
 
