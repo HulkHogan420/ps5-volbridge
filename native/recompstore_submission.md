@@ -1,9 +1,9 @@
 # RecompStore submission pack (PPSA91085)
 
 RecompStore requires a signed-in GitHub developer account before it accepts a
-GitHub project. Open <https://recompstore.com/developers?signup=1>, sign in as
-the repository owner, and paste these values into
-<https://recompstore.com/submit>. The release and artifact already exist at
+GitHub project. Open <https://recompstore.com/developers?signup=1> (it sends you
+to `recomplauncher.com/dev?signup=1`), sign in as the repository owner, then fill
+in <https://recompstore.com/submit>. The release and artifact already exist at
 `https://github.com/HulkHogan420/ps5-volbridge/releases/tag/v2.3.0`.
 
 | Field | Value |
@@ -19,7 +19,7 @@ the repository owner, and paste these values into
 | Title ID | `PPSA91085` |
 | One-line summary | Control TV/amp volume and mute from DualSense gestures on a jailbroken PS5. |
 | Web link | `https://github.com/HulkHogan420/ps5-volbridge` |
-| Web link 2 | `https://prosperostore.net/app/PPSA91085/` |
+| Web link 2 | `https://github.com/darkxex/ps5-homebrew-catalog/pull/1861` |
 
 **What players need:** A jailbroken PS5 with an ELF loader on port 9021
 (etaHEN/elfldr) and ShadowMountPlus; a TV, amplifier/receiver, Cast device or
@@ -70,3 +70,23 @@ clean exit). The app ships the clean-room runtime `sce_module/libc.prx` and the
 helper payload `assets/payload/volbridge.elf`; it uses the local ELF loader on
 port 9021 and local settings server on port 8085 only. The release also keeps
 the classic `volbridge.elf` payload asset for Payload Manager users.
+
+## Before you send
+
+1. Sign in first (GitHub developer account); the form refuses a GitHub project
+   from a signed-out visitor.
+2. Pick **PS5** as the platform. That hides the recomp-only fields (game
+   pairing, RecompLauncher SDK questions, achievements); leave them alone.
+3. `PPSA91085` is not in RecompStore's title-ID list, so the clash check passes.
+   The release asset name never changes between versions, so an exact
+   `PPSA91085.zip` is enough (no `*` needed).
+4. Upload the icon (`native/sce_sys/icon0.png`, 512×512) and 1–4 screenshots
+   from `docs/assets/` as files. The page needs at least one screenshot of the
+   app running.
+5. Tick the rights box and answer the AI question with **Yes** if it is shown.
+6. Optional but faster: upload `PPSA91085.zip` to VirusTotal and paste the
+   report link. A new native binary with a bundled helper often gets a flag or
+   two; 3+ flags put the listing on hold until they clear it.
+7. After it is live, keep the release asset name and `titleId` stable, and
+   raise `contentVersion` in `native/sce_sys/param.json` on each release so the
+   store sees updates.

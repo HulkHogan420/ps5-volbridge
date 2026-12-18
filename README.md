@@ -11,8 +11,9 @@
     <img src="https://img.shields.io/badge/license-GPL--3.0-2ecc71?style=for-the-badge" alt="License GPL-3.0">
   </p>
   <p>
-    <a href="https://prosperostore.net/app/PPSA91085/"><img src="https://img.shields.io/badge/ProsperoStore-PPSA91085-6f42c1?style=for-the-badge" alt="ProsperoStore listing"></a>
-    <a href="https://recompstore.com/game/PPSA91085"><img src="https://recompstore.com/assets/press/badge-dark.svg" alt="Get it on RecompStore" height="28"></a>
+    <a href="https://github.com/HulkHogan420/ps5-volbridge/releases/latest/download/PPSA91085.zip"><img src="https://img.shields.io/badge/Download-PPSA91085.zip-4f9cf9?style=for-the-badge" alt="Download PPSA91085.zip"></a>
+    <a href="https://github.com/darkxex/ps5-homebrew-catalog/pull/1861"><img src="https://img.shields.io/badge/ProsperoStore-listing%20in%20review-8957e5?style=for-the-badge" alt="ProsperoStore listing in review"></a>
+    <img src="https://img.shields.io/badge/RecompStore-submission%20ready-555555?style=for-the-badge" alt="RecompStore submission ready">
   </p>
 </div>
 
@@ -85,9 +86,9 @@ Set the active output with `output=...` in `config.ini` or on the settings page.
 
 ## Quick start
 
-### With a store (native PS5 app)
+### With the native PS5 app
 
-1. Open **ProsperoStore** or **RecompStore** on the PS5 and install **PS5 Volume Bridge** (`PPSA91085`), or unzip the release [`PPSA91085.zip`](https://github.com/HulkHogan420/ps5-volbridge/releases/latest) and copy `PPSA91085/` to `/data/homebrew/` (or another ShadowMountPlus homebrew folder).
+1. Download [`PPSA91085.zip`](https://github.com/HulkHogan420/ps5-volbridge/releases/latest/download/PPSA91085.zip), unzip it, and copy `PPSA91085/` to `/data/homebrew/` (or another ShadowMountPlus homebrew folder). Once the store listings go live, it can also be installed from **ProsperoStore** or **RecompStore**.
 2. Make sure an **ELF loader on port 9021** is available (etaHEN/elfldr, as required by both stores) and ShadowMountPlus is running.
 3. Open **PS5 Volume Bridge** from the home screen. It starts the bundled `volbridge.elf` helper when needed and opens the settings page in the PS5 browser.
 4. Pick the output and set the device IP — or click **Discover devices on LAN** — then click **Save & apply**.
@@ -228,8 +229,8 @@ volbridge.elf host  ──HTTP(S)──►  selected output backend (WiiM/Linkpl
 
 The native title `PPSA91085` is the recommended clean install for new users. It is a small launcher that carries `volbridge.elf` inside the app folder, sends it to the local ELF loader on `127.0.0.1:9021` if the bridge is not running, waits for the settings server on port `8085`, then opens `http://127.0.0.1:8085/` in the PS5 browser. The app itself stores nothing; settings, logs, profiles and credentials stay in `/data/ps5vol`, outside the replaceable app folder, so updates preserve them.
 
-- **ProsperoStore:** [`PPSA91085` listing](https://prosperostore.net/app/PPSA91085/) (also available from `prosperostore.net/submit/` catalog metadata in `native/sce_sys/param.json`).
-- **RecompStore:** [`PPSA91085` listing](https://recompstore.com/game/PPSA91085).
+- **ProsperoStore:** the `PPSA91085` listing is submitted to the community catalog and is in review at [darkxex/ps5-homebrew-catalog#1861](https://github.com/darkxex/ps5-homebrew-catalog/pull/1861). It appears in the store once a maintainer merges the record; until then use the release zip below.
+- **RecompStore:** the submission is prepared in [`native/recompstore_submission.md`](native/recompstore_submission.md) and is sent from the repository owner's developer account. Until the page is live, use the release zip below.
 - **Manual store-style install:** download `PPSA91085.zip` from the release, unzip it so the folder is `/data/homebrew/PPSA91085/` with `eboot.bin` and `sce_sys/` inside, and let ShadowMountPlus scan it. If the console reports `CE-107750-0`, set the folder and its files to `0777`.
 - **Requirements:** a jailbroken PS5 with an ELF loader on port `9021` (etaHEN or elfldr), ShadowMountPlus, and internet access on the console only if you use a store. Open the app once after each console reboot; the helper stays active until the next reboot.
 - **Updating:** update through the store, or replace `PPSA91085/` with the folder from the new release. `contentVersion` is raised in `native/sce_sys/param.json` and `param.json` keeps the same title ID, concept and content IDs so stores see updates.
