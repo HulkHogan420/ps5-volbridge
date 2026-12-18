@@ -100,3 +100,7 @@ native/dist/PPSA91085.zip     release asset (all entries stored mode 0777)
 - **Updates:** publish a new release tag, raise `contentVersion` in
   `native/sce_sys/param.json`, build from the tagged commit, and attach a new
   `PPSA91085.zip` (never replace an existing release asset).
+- **RecompStore fields:** see [`recompstore_submission.md`](recompstore_submission.md)
+  for the ready-to-paste form values, description, credit lines and screenshot
+  paths. RecompStore requires signing in with the repository's GitHub account
+  before accepting a GitHub project.
